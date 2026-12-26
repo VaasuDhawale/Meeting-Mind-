@@ -128,7 +128,7 @@ The backend defaults to 500 MiB per media upload and 50 MiB per document.
 Set `MAX_VIDEO_SIZE_MB` and `MAX_DOCUMENT_SIZE_MB` in the environment or `.env` to change these limits.
 Raising them does not make the pipeline suitable for long recordings.
 
-Audio-only analysis requires `ffprobe` on PATH.
+Audio and video analysis require `ffprobe` on PATH. The server rejects media exceeding `MAX_MEDIA_DURATION_SECONDS` (default 7200 seconds). This guard does not establish reliable two-hour processing.
 Verify `ffprobe -version` before starting the backend.
 If duration cannot be determined, the API returns 422 instead of inventing a duration.
 

@@ -98,6 +98,7 @@ class Settings(BaseSettings):
 
     # --- File Upload Limits ---
     max_video_size_mb: int = 500
+    max_media_duration_seconds: int = 7200
     max_document_size_mb: int = 50
     allowed_video_extensions: list[str] = [".mp4", ".webm", ".mkv", ".avi", ".mov"]
     allowed_audio_extensions: list[str] = [".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac"]

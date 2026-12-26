@@ -55,4 +55,4 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> HealthResponse:
 
 @router.get("/upload-limits")
 async def upload_limits() -> dict[str, int]:
-    return {"media_mb": settings.max_video_size_mb, "document_mb": settings.max_document_size_mb}
+    return {"media_mb": settings.max_video_size_mb, "document_mb": settings.max_document_size_mb, "duration_seconds": settings.max_media_duration_seconds}

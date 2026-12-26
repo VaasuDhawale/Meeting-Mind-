@@ -54,6 +54,8 @@ async def analyze_session(
     """Execute complete multimodal AI pipeline for an uploaded meeting."""
     # 1. Validation
     file_type, clean_media_name = validate_media_file(file)
+    if document and document.filename:
+        validate_document_file(document)
     session_id = str(uuid.uuid4())
 
     # Create session directory
@@ -63,6 +65,14 @@ async def analyze_session(
     media_ext = os.path.splitext(clean_media_name)[1]
     saved_media_path = os.path.join(session_upload_dir, f"source{media_ext}")
     await save_upload_file(file, saved_media_path, settings.max_video_size_mb)
+
+    try:
+        media_duration = probe_duration_seconds(saved_media_path)
+        if media_duration > settings.max_media_duration_seconds:
+            raise ValueError(f"Media duration exceeds {settings.max_media_duration_seconds} seconds")
+    except ValueError as exc:
+        shutil.rmtree(session_upload_dir, ignore_errors=True)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     # Document handling if uploaded
     document_name = None
@@ -85,18 +95,14 @@ async def analyze_session(
     if file_type == "video":
         logger.info("Extracting video keyframes and visual intelligence with OpenCV")
         video_meta = analyze_video_opencv(saved_media_path, session_id)
+        video_meta["duration_seconds"] = media_duration
         has_audio = extract_audio_from_video(saved_media_path, audio_path)
     else:
         # File is audio
         audio_path = saved_media_path
         has_audio = True
-        try:
-            audio_duration = probe_duration_seconds(saved_media_path)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
         video_meta = {
-            "duration_seconds": audio_duration,
+            "duration_seconds": media_duration,
             "keyframes": [],
             "scene_changes": 0,
             "visual_activity": 0.0,
