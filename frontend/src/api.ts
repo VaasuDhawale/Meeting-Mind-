@@ -1,3 +1,4 @@
+import type { AxiosProgressEvent } from 'axios';
 import axios from 'axios';
 import type { MeetingSession } from './types';
 
@@ -29,11 +30,13 @@ export async function getSession(id: string): Promise<MeetingSession> {
   return res.data;
 }
 
-export async function analyzeSession(formData: FormData): Promise<MeetingSession> {
+export async function analyzeSession(formData: FormData, onUploadProgress?: (event: AxiosProgressEvent) => void, signal?: AbortSignal): Promise<MeetingSession> {
   const res = await apiClient.post<MeetingSession>('/sessions/analyze', formData, {
     headers: {
       'Content-Type': 'multipart/form-data',
     },
+    onUploadProgress,
+    signal,
     timeout: 180000, // 3 minutes timeout for heavy multimodal media
   });
   return res.data;
@@ -171,4 +174,13 @@ export async function downloadFileBlob(url: string, defaultFilename: string): Pr
   setTimeout(() => {
     window.URL.revokeObjectURL(downloadUrl);
   }, 60000);
+}
+
+
+export interface UploadLimits { media_mb: number; document_mb: number }
+export async function getUploadLimits(): Promise<UploadLimits> {
+  const res = await apiClient.get<UploadLimits>('/upload-limits');
+  const value = res.data;
+  if (!Number.isFinite(value.media_mb) || value.media_mb <= 0 || !Number.isFinite(value.document_mb) || value.document_mb <= 0) throw new Error('Invalid server limits');
+  return value;
 }

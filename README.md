@@ -121,3 +121,18 @@ For an end-to-end check, run the demo, open the exported PDF and DOCX, and compa
 MeetingMind is a final-year Problem-Based Learning project. The [original project documentation](https://github.com/VaasuDhawale/Meeting-Mind-/blob/b458c5e5eca274c0a4603cd0d780f12ae17e88cb/README.md) includes the design rationale, evaluation notes and original licensing statement.
 
 Maintained by [Pranav Dhawale](https://github.com/VaasuDhawale).
+
+## Current media constraints
+
+The backend defaults to 500 MiB per media upload and 50 MiB per document.
+Set `MAX_VIDEO_SIZE_MB` and `MAX_DOCUMENT_SIZE_MB` in the environment or `.env` to change these limits.
+Raising them does not make the pipeline suitable for long recordings.
+
+Audio-only analysis requires `ffprobe` on PATH.
+Verify `ffprobe -version` before starting the backend.
+If duration cannot be determined, the API returns 422 instead of inventing a duration.
+
+
+The analyze route runs in the request, not as a durable background job.
+Resumable uploads, quality modes and segment retry are not implemented.
+Some AI paths truncate input; comprehensive two-hour reports are not validated.

@@ -32,6 +32,7 @@ from app.services.pdf_service import generate_meeting_pdf_report
 from app.services.docx_service import generate_meeting_docx_report
 from app.services.report_engine import generate_json_export, generate_markdown_report
 from app.services.transcription_service import transcribe_audio
+from app.services.media_probe import probe_duration_seconds
 
 logger = structlog.get_logger()
 router = APIRouter(prefix="/sessions", tags=["Sessions"])
@@ -89,8 +90,13 @@ async def analyze_session(
         # File is audio
         audio_path = saved_media_path
         has_audio = True
+        try:
+            audio_duration = probe_duration_seconds(saved_media_path)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
         video_meta = {
-            "duration_seconds": 60.0,
+            "duration_seconds": audio_duration,
             "keyframes": [],
             "scene_changes": 0,
             "visual_activity": 0.0,

@@ -1,3 +1,4 @@
+import type { AxiosProgressEvent } from 'axios';
 import { useState, useEffect, useRef } from 'react';
 import { StorytellingLanding } from './components/StorytellingLanding';
 import { Navbar } from './components/Navbar';
@@ -18,13 +19,13 @@ export function App() {
   const [selectedSession, setSelectedSession] = useState<MeetingSession | null>(null);
   const [sessions, setSessions] = useState<MeetingSession[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [processingStage, setProcessingStage] = useState(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [uploadProgress, setUploadProgress] = useState<AxiosProgressEvent | null>(null);
   const [backendStatus, setBackendStatus] = useState<'connecting' | 'healthy' | 'offline'>('connecting');
   const [globalError, setGlobalError] = useState<string | null>(null);
 
   const timerRef = useRef<number | null>(null);
-  const stageTimerRef = useRef<number | null>(null);
+  const requestControllerRef = useRef<AbortController | null>(null);
 
   // Initial load: check health and retrieve historical sessions
   useEffect(() => {
@@ -52,30 +53,28 @@ export function App() {
 
   const startProgressTracking = () => {
     setIsProcessing(true);
-    setProcessingStage(0);
+    setUploadProgress(null);
     setElapsedSeconds(0);
 
     timerRef.current = window.setInterval(() => {
       setElapsedSeconds((prev) => prev + 1);
     }, 1000);
 
-    // Progression of pipeline steps: 0 -> 1 -> 2 -> 3 -> 4
-    stageTimerRef.current = window.setInterval(() => {
-      setProcessingStage((prev) => (prev < 4 ? prev + 1 : prev));
-    }, 3500);
   };
 
   const stopProgressTracking = () => {
     setIsProcessing(false);
     if (timerRef.current) clearInterval(timerRef.current);
-    if (stageTimerRef.current) clearInterval(stageTimerRef.current);
   };
 
   const handleAnalyze = async (formData: FormData) => {
+    const controller = new AbortController();
+    requestControllerRef.current = controller;
     setGlobalError(null);
     startProgressTracking();
     try {
-      const result = await analyzeSession(formData);
+      const result = await analyzeSession(formData, setUploadProgress, controller.signal);
+      requestControllerRef.current = null;
       setSelectedSession(result);
       setActiveTab('result');
       // Refresh sessions
@@ -84,8 +83,9 @@ export function App() {
     } catch (err: any) {
       console.error('Analysis error', err);
       const detail = err.response?.data?.detail || err.message || 'Analysis encountered an error';
-      setGlobalError(`Processing failed: ${detail}`);
+      setGlobalError(err.code === 'ERR_CANCELED' ? 'Request stopped. Server processing may continue if the upload reached it.' : `Processing failed: ${detail}`);
     } finally {
+      requestControllerRef.current = null;
       stopProgressTracking();
     }
   };
@@ -140,8 +140,8 @@ export function App() {
 
       {/* Global Error Banner if any */}
       {globalError && (
-        <div className="max-w-4xl mx-auto w-full px-4 pt-4">
-          <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between">
+        <div role="alert" className="fixed top-20 left-0 right-0 z-50 max-w-4xl mx-auto w-full px-4">
+          <div className="p-4 rounded-xl bg-slate-900 shadow-xl border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between">
             <span>{globalError}</span>
             <button
               onClick={() => setGlobalError(null)}
@@ -183,8 +183,9 @@ export function App() {
       {/* Processing Animation Overlay */}
       {isProcessing && (
         <ProcessingOverlay
-          currentStage={processingStage}
           elapsedSeconds={elapsedSeconds}
+          uploadProgress={uploadProgress}
+          onCancel={requestControllerRef.current ? () => requestControllerRef.current?.abort() : undefined}
         />
       )}
 

@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { getUploadLimits } from '../api';
+import type { UploadLimits } from '../api';
 import {
   Sparkles,
   PlayCircle,
@@ -86,16 +88,55 @@ export const StorytellingLanding: React.FC<StorytellingLandingProps> = ({
   const [scrollProgress, setScrollProgress] = useState(0);
 
   /* ── Form state ── */
-  const [title, setTitle] = useState('Executive Architecture & Planning Sync');
+  const [title, setTitle] = useState('');
   const [mediaFile, setMediaFile] = useState<File | null>(null);
+  const [mediaDuration, setMediaDuration] = useState<number | 'checking' | 'unavailable'>('checking');
   const [documentFile, setDocumentFile] = useState<File | null>(null);
   const [provider, setProvider] = useState<'auto' | 'local_ml' | 'openai' | 'gemini'>('auto');
   const [apiKey, setApiKey] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isDraggingMedia, setIsDraggingMedia] = useState(false);
 
+  const [limits, setLimits] = useState<UploadLimits | null>(null);
+  useEffect(() => {
+    let active = true;
+    getUploadLimits().then(value => { if (active) setLimits(value); }).catch(() => { if (active) setLimits(null); });
+    return () => { active = false; };
+  }, []);
+
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const docInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!mediaFile) return;
+    setMediaDuration('checking');
+    const url = URL.createObjectURL(mediaFile);
+    const media = document.createElement('video');
+    let settled = false;
+    const finish = (value: number | 'unavailable') => {
+      if (!settled) {
+        settled = true;
+        setMediaDuration(value);
+      }
+    };
+    media.preload = 'metadata';
+    media.onloadedmetadata = () => finish(Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 'unavailable');
+    media.onerror = () => finish('unavailable');
+    const timer = window.setTimeout(() => finish('unavailable'), 10000);
+    media.src = url;
+    return () => {
+      settled = true;
+      window.clearTimeout(timer);
+      media.onloadedmetadata = null;
+      media.onerror = null;
+      media.removeAttribute('src');
+      media.load();
+      URL.revokeObjectURL(url);
+    };
+  }, [mediaFile]);
+  const durationLabel = typeof mediaDuration === 'number'
+    ? [Math.floor(mediaDuration / 3600), Math.floor(mediaDuration / 60) % 60, Math.floor(mediaDuration) % 60].map((n) => String(n).padStart(2, '0')).join(':')
+    : mediaDuration === 'checking' ? 'Checking duration...' : 'Duration unavailable in browser';
+
 
   const allowedMediaExts = ['.mp4', '.webm', '.mkv', '.avi', '.mov', '.mp3', '.wav', '.m4a', '.ogg', '.flac'];
   const allowedDocExts = ['.pdf', '.pptx', '.ppt', '.txt', '.docx'];
@@ -134,22 +175,22 @@ export const StorytellingLanding: React.FC<StorytellingLandingProps> = ({
     document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
   };
 
-  const validateFile = (file: File, allowedExts: string[], maxMb: number): string | null => {
+  const validateFile = (file: File, allowedExts: string[], maxMb: number | null): string | null => {
     const ext = '.' + file.name.split('.').pop()?.toLowerCase();
     if (!allowedExts.includes(ext)) return `Invalid format '${ext}'. Allowed: ${allowedExts.join(', ')}`;
-    if (file.size / (1024 * 1024) > maxMb) return `File exceeds ${maxMb}MB limit.`;
+    if (maxMb !== null && file.size / (1024 * 1024) > maxMb) return `File exceeds ${maxMb}MB limit.`;
     return null;
   };
 
   const handleMediaSelect = (file: File) => {
-    const err = validateFile(file, allowedMediaExts, 500);
+    const err = validateFile(file, allowedMediaExts, limits?.media_mb ?? null);
     if (err) { setErrorMsg(err); return; }
     setErrorMsg(null);
     setMediaFile(file);
   };
 
   const handleDocSelect = (file: File) => {
-    const err = validateFile(file, allowedDocExts, 50);
+    const err = validateFile(file, allowedDocExts, limits?.document_mb ?? null);
     if (err) { setErrorMsg(err); return; }
     setErrorMsg(null);
     setDocumentFile(file);
@@ -162,6 +203,8 @@ export const StorytellingLanding: React.FC<StorytellingLandingProps> = ({
       scrollToStage('stage-try');
       return;
     }
+    const validationError = validateFile(mediaFile, allowedMediaExts, limits?.media_mb ?? null) || (documentFile ? validateFile(documentFile, allowedDocExts, limits?.document_mb ?? null) : null);
+    if (validationError) { setErrorMsg(validationError); return; }
     setErrorMsg(null);
     const formData = new FormData();
     formData.append('title', title.trim() || 'Meeting Intelligence Session');
@@ -693,10 +736,10 @@ export const StorytellingLanding: React.FC<StorytellingLandingProps> = ({
             06 • Analysis Studio
           </span>
           <h2 className="text-3xl sm:text-5xl font-extrabold text-white mt-4 tracking-tight">
-            Ready to turn your next meeting into intelligence?
+            Turn Conversations into Intelligence.
           </h2>
           <p className="mt-3 text-base text-slate-400 leading-relaxed">
-            Upload your recording and let MeetingMind execute the complete multimodal pipeline.
+            Upload, analyze and summarize your meetings, lectures and videos with AI.
           </p>
 
           <div className="mt-5 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs text-slate-400">
@@ -773,7 +816,7 @@ export const StorytellingLanding: React.FC<StorytellingLandingProps> = ({
                     <div className="text-left">
                       <p className="text-xs font-semibold text-slate-200">{mediaFile.name}</p>
                       <p className="text-[10px] text-slate-400">
-                        {(mediaFile.size / (1024 * 1024)).toFixed(1)} MB • Click to replace
+                        {(mediaFile.size / (1024 * 1024)).toFixed(1)} MB | {durationLabel} • Click to replace
                       </p>
                     </div>
                   </div>
@@ -784,7 +827,7 @@ export const StorytellingLanding: React.FC<StorytellingLandingProps> = ({
                       Drag & drop your recording, or <span className="text-blue-400 hover:underline">browse files</span>
                     </p>
                     <p className="text-[10px] text-slate-500 mt-1">
-                      Video (.mp4, .webm, .mkv) or Audio (.wav, .mp3) up to 500MB
+                      Video (.mp4, .webm, .mkv) or Audio (.wav, .mp3) {limits ? 'up to ' + limits.media_mb + ' MB' : 'Server limit unavailable'}
                     </p>
                   </div>
                 )}

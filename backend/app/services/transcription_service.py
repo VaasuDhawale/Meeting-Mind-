@@ -11,6 +11,8 @@ import httpx
 import numpy as np
 import structlog
 from app.config import settings
+from app.services.assembly_segments import assembly_words_to_segments
+from app.services.file_stream import stream_file_chunks
 
 logger = structlog.get_logger()
 
@@ -156,8 +158,8 @@ async def transcribe_audio(
                 with open(audio_path, "rb") as f:
                     upload_resp = await http_client.post(
                         "https://api.assemblyai.com/v2/upload",
-                        headers=headers,
-                        content=f.read(),
+                        headers={**headers, "Content-Length": str(os.fstat(f.fileno()).st_size)},
+                        content=stream_file_chunks(f),
                     )
                 if upload_resp.status_code == 200:
                     audio_url = upload_resp.json().get("upload_url")
@@ -176,23 +178,7 @@ async def transcribe_audio(
                         )
                         data = status_resp.json()
                         if data.get("status") == "completed":
-                            words = data.get("words", [])
-                            segments = []
-                            curr_seg = []
-                            seg_start = 0.0
-                            for w in words:
-                                if not curr_seg:
-                                    seg_start = w.get("start", 0) / 1000.0
-                                curr_seg.append(w.get("text", ""))
-                                if len(curr_seg) >= 15:
-                                    seg_end = w.get("end", 0) / 1000.0
-                                    segments.append({
-                                        "start": round(seg_start, 2),
-                                        "end": round(seg_end, 2),
-                                        "timestamp": format_seconds(seg_start),
-                                        "text": " ".join(curr_seg),
-                                    })
-                                    curr_seg = []
+                            segments = assembly_words_to_segments(data.get("words", []), format_seconds)
                             return {
                                 "text": data.get("text", "").strip(),
                                 "segments": segments,

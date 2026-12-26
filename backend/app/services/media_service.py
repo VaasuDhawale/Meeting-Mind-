@@ -14,6 +14,7 @@ import structlog
 from fastapi import HTTPException, UploadFile
 
 from app.config import settings
+from app.services.upload_storage import save_upload_file
 
 logger = structlog.get_logger()
 
@@ -67,29 +68,6 @@ def validate_document_file(file: UploadFile) -> str:
             detail=f"Unsupported document format '{ext}'. Allowed: {', '.join(settings.allowed_document_extensions)}",
         )
     return clean_filename
-
-
-async def save_upload_file(upload_file: UploadFile, destination_path: str, max_size_mb: int) -> int:
-    """Save uploaded stream to disk while enforcing max file size."""
-    max_bytes = max_size_mb * 1024 * 1024
-    total_bytes = 0
-
-    os.makedirs(os.path.dirname(destination_path), exist_ok=True)
-
-    with open(destination_path, "wb") as buffer:
-        while chunk := await upload_file.read(1024 * 1024):  # 1MB chunks
-            total_bytes += len(chunk)
-            if total_bytes > max_bytes:
-                buffer.close()
-                if os.path.exists(destination_path):
-                    os.remove(destination_path)
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"File exceeds maximum allowed size of {max_size_mb} MB.",
-                )
-            buffer.write(chunk)
-
-    return total_bytes
 
 
 def extract_audio_from_video(video_path: str, output_wav_path: str) -> bool:
