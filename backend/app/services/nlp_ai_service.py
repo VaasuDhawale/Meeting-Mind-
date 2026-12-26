@@ -20,15 +20,26 @@ from app.config import settings
 logger = structlog.get_logger()
 
 
-def format_seconds(seconds: float) -> str:
+def format_seconds(seconds: float | int | str | None, base_offset: float = 0.0) -> str:
     """Format seconds into video-relative MM:SS or HH:MM:SS."""
-    secs = int(max(0.0, round(seconds)))
-    h = secs // 3600
-    m = (secs % 3600) // 60
-    s = secs % 60
-    if h > 0:
-        return f"{h:02d}:{m:02d}:{s:02d}"
-    return f"{m:02d}:{s:02d}"
+    if seconds is None or seconds == "":
+        return "00:00"
+    try:
+        s_val = str(seconds).strip().rstrip("s")
+        if re.match(r"^\d{1,2}:\d{2}(?::\d{2})?$", s_val):
+            return s_val
+        val = float(s_val)
+        if val > 100000:
+            val = max(0.0, val - base_offset) if base_offset > 0 else 0.0
+        secs = int(max(0.0, round(val)))
+        h = secs // 3600
+        m = (secs % 3600) // 60
+        s = secs % 60
+        if h > 0:
+            return f"{h:02d}:{m:02d}:{s:02d}"
+        return f"{m:02d}:{s:02d}"
+    except (ValueError, TypeError):
+        return "00:00"
 
 
 def normalize_timestamp_val(val: Any, base_offset: float = 0.0) -> str:
@@ -38,16 +49,35 @@ def normalize_timestamp_val(val: Any, base_offset: float = 0.0) -> str:
     s_val = str(val).strip().rstrip("s")
     if re.match(r"^\d{1,2}:\d{2}(?::\d{2})?$", s_val):
         return s_val
-    try:
-        f_val = float(s_val)
-        if f_val > 100000:
-            if base_offset > 0:
-                f_val = max(0.0, f_val - base_offset)
-            else:
-                f_val = 0.0
-        return format_seconds(f_val)
-    except (ValueError, TypeError):
-        return s_val
+    num_match = re.search(r"(\d+(?:\.\d+)?)", s_val)
+    if num_match:
+        try:
+            f_val = float(num_match.group(1))
+            if f_val > 100000:
+                f_val = max(0.0, f_val - base_offset) if base_offset > 0 else 0.0
+            return format_seconds(f_val)
+        except (ValueError, TypeError):
+            pass
+    return "00:00"
+
+
+def clean_report_timestamp_string(text: str, base_offset: float = 0.0) -> str:
+    """Convert any embedded raw epoch timestamp (like 1790534708.49 or 1790534708s) into MM:SS."""
+    if not text:
+        return ""
+    if base_offset == 0.0:
+        matches = [float(x) for x in re.findall(r"\b(1[6-9]\d{8}(?:\.\d+)?)\b", text)]
+        if matches:
+            base_offset = min(matches)
+
+    def repl(m):
+        raw_val = float(m.group(1))
+        rel_val = max(0.0, raw_val - base_offset) if base_offset > 0 else raw_val
+        return format_seconds(rel_val)
+
+    cleaned = re.sub(r"\b(1[6-9]\d{8}(?:\.\d+)?)(?:s)?\b", repl, text)
+    cleaned = re.sub(r"(\b\d{1,2}:\d{2})s\b", r"\1", cleaned)
+    return cleaned
 
 
 def clean_title_from_context(session_title: str | None, filename: str | None, first_segments: list[dict[str, Any]] | None) -> str:
@@ -96,7 +126,7 @@ def detect_session_type(
     document_structure: dict[str, Any] | None = None,
 ) -> str:
     """
-    Classify session into 'educational_video' or 'business_meeting'.
+    Classify session into 'educational_video', 'business_meeting', or 'informational_video'.
     Ensures educational videos, lectures, and scientific content are never treated as corporate meetings.
     """
     combined_lower = f"{title} {combined_text}".lower()
@@ -108,10 +138,11 @@ def detect_session_type(
 
     # Educational / Presentation / Scientific keywords
     edu_keywords = [
-        "organ", "organismo", "kidney", "liver", "bladder", "brain", "biology", "physiology",
+        "organ", "organismo", "kidney", "liver", "bladder", "brain", "heart", "biology", "physiology",
         "anatomy", "educational", "animated short", "animation", "lecture", "tutorial",
         "lesson", "chapter", "science", "physics", "chemistry", "documentary", "explainer",
         "willpower", "self-control", "psychology", "study", "researchers", "experiment",
+        "course", "syllabus", "student", "medical", "health",
     ]
     is_educational = any(k in combined_lower for k in edu_keywords)
 
@@ -351,6 +382,9 @@ def run_local_ml_pipeline(
         custom_stopwords = {
             "yeah", "just", "like", "know", "okay", "gonna", "gotta", "everybody",
             "wake", "second", "kid", "video", "session", "meeting", "meeting intelligence session",
+            "mode", "pilot", "beep", "dup", "sports", "again", "stay", "away", "work", "sick",
+            "son", "huh", "ugh", "quit", "tired", "today", "guys", "feeling", "alive", "kicking",
+            "look", "good", "great", "come", "tell", "make", "want", "think", "thing", "things",
         }
         if len(cleaned_text.strip()) > 20:
             try:
@@ -814,6 +848,73 @@ async def run_gemini_pipeline(
         return result
 
 
+def sanitize_llm_intelligence_result(res: dict[str, Any], session_type: str) -> dict[str, Any]:
+    """Ensure LLM result conforms strictly to session constraints and timestamp format."""
+    st = res.get("session_type") or session_type
+    res["session_type"] = st
+    if st == "educational_video":
+        res["action_items"] = []
+        res["decisions"] = []
+
+    # Clean key discussion points
+    clean_kdp = []
+    for pt in res.get("key_discussion_points", []):
+        if isinstance(pt, dict):
+            p_text = clean_report_timestamp_string(pt.get("point") or pt.get("formatted") or "")
+            ts = normalize_timestamp_val(pt.get("timestamp"))
+            clean_kdp.append({
+                "point": p_text,
+                "timestamp": ts,
+                "formatted": f"{p_text} ({ts})" if f"({ts})" not in p_text else p_text,
+            })
+    if clean_kdp:
+        res["key_discussion_points"] = clean_kdp
+
+    # Clean open questions
+    clean_oq = []
+    for q in res.get("open_questions", []):
+        if isinstance(q, dict):
+            q_text = clean_report_timestamp_string(q.get("question") or "")
+            ts = normalize_timestamp_val(q.get("timestamp"))
+            clean_oq.append({
+                "question": q_text,
+                "timestamp": ts,
+                "formatted": f"{q_text} — {ts}",
+            })
+    res["open_questions"] = clean_oq
+
+    # Clean risks
+    clean_rb = []
+    for r in res.get("risks_blockers", []):
+        if isinstance(r, dict):
+            r_text = clean_report_timestamp_string(r.get("risk") or "")
+            ts = normalize_timestamp_val(r.get("timestamp"))
+            clean_rb.append({
+                "risk": r_text,
+                "timestamp": ts,
+                "formatted": f"{r_text} — {ts}",
+            })
+    res["risks_blockers"] = clean_rb
+
+    # Clean important moments
+    clean_im = []
+    for m in res.get("important_moments", []):
+        if isinstance(m, dict):
+            m_title = m.get("title", "")
+            st_norm = normalize_timestamp_val(m.get("start_timestamp"))
+            et_norm = normalize_timestamp_val(m.get("end_timestamp"))
+            clean_im.append({
+                "title": m_title,
+                "start_timestamp": st_norm,
+                "end_timestamp": et_norm,
+                "formatted": f"{m_title} — {st_norm} — {et_norm}",
+            })
+    if clean_im:
+        res["important_moments"] = clean_im
+
+    return res
+
+
 async def analyze_meeting_intelligence(
     transcript_text: str,
     document_text: str,
@@ -838,12 +939,14 @@ async def analyze_meeting_intelligence(
 
     openai_key = custom_api_key or settings.openai_api_key
     google_key = custom_api_key or settings.google_ai_api_key
+    detected_st = detect_session_type(session_title or "", combined_text, video_metadata, document_structure)
 
     # 1. Try OpenAI if configured
     if (preferred_provider == "openai" or not preferred_provider) and openai_key:
         try:
             logger.info("Executing OpenAI Intelligence pipeline")
             llm_res = await run_openai_pipeline(combined_text, video_metadata, openai_key, transcript_segments)
+            llm_res = sanitize_llm_intelligence_result(llm_res, detected_st)
             local_aux = run_local_ml_pipeline(
                 combined_text,
                 video_metadata,
@@ -862,6 +965,7 @@ async def analyze_meeting_intelligence(
         try:
             logger.info("Executing Gemini Intelligence pipeline")
             llm_res = await run_gemini_pipeline(combined_text, video_metadata, google_key, transcript_segments)
+            llm_res = sanitize_llm_intelligence_result(llm_res, detected_st)
             local_aux = run_local_ml_pipeline(
                 combined_text,
                 video_metadata,

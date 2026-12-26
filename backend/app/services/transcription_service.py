@@ -5,6 +5,7 @@ Extracts full text and timestamped segments for rich evidence citation and scree
 """
 
 import os
+import re
 from typing import Any
 import httpx
 import numpy as np
@@ -17,15 +18,26 @@ logger = structlog.get_logger()
 _faster_whisper_model = None
 
 
-def format_seconds(seconds: float) -> str:
-    """Format seconds into video-relative MM:SS or HH:MM:SS."""
-    secs = int(max(0.0, round(seconds)))
-    h = secs // 3600
-    m = (secs % 3600) // 60
-    s = secs % 60
-    if h > 0:
-        return f"{h:02d}:{m:02d}:{s:02d}"
-    return f"{m:02d}:{s:02d}"
+def format_seconds(seconds: float | int | str | None, base_offset: float = 0.0) -> str:
+    """Format seconds or epoch timestamp into video-relative MM:SS or HH:MM:SS."""
+    if seconds is None or seconds == "":
+        return "00:00"
+    try:
+        s_val = str(seconds).strip().rstrip("s")
+        if re.match(r"^\d{1,2}:\d{2}(?::\d{2})?$", s_val):
+            return s_val
+        val = float(s_val)
+        if val > 100000:
+            val = max(0.0, val - base_offset) if base_offset > 0 else 0.0
+        secs = int(max(0.0, round(val)))
+        h = secs // 3600
+        m = (secs % 3600) // 60
+        s = secs % 60
+        if h > 0:
+            return f"{h:02d}:{m:02d}:{s:02d}"
+        return f"{m:02d}:{s:02d}"
+    except (ValueError, TypeError):
+        return "00:00"
 
 
 def load_audio_as_float32(audio_path: str) -> np.ndarray | None:
@@ -205,16 +217,19 @@ async def transcribe_audio(
 
             segments_gen, info = model.transcribe(
                 audio_input,
-                beam_size=3,
+                beam_size=5,
                 vad_filter=True,
+                vad_parameters=dict(min_silence_duration_ms=400),
                 condition_on_previous_text=False,
+                temperature=[0.0, 0.2],
             )
             segments = []
             text_parts = []
+            last_text = ""
             for seg in segments_gen:
                 clean_seg_text = seg.text.strip()
-                # Exclude hallucinated repetitive single tokens or empty strings
-                if clean_seg_text and len(clean_seg_text) > 1:
+                # Exclude hallucinated repetitive loops or empty single-char strings
+                if clean_seg_text and len(clean_seg_text) > 1 and clean_seg_text != last_text:
                     st = float(seg.start)
                     et = float(seg.end)
                     segments.append({
@@ -224,13 +239,18 @@ async def transcribe_audio(
                         "text": clean_seg_text,
                     })
                     text_parts.append(clean_seg_text)
+                    last_text = clean_seg_text
 
             full_text = " ".join(text_parts).strip()
             if full_text:
+                word_count = len(full_text.split())
+                quality_note = None
+                if word_count < 25:
+                    quality_note = "Limited speech detected in audio stream. Dialogue consists of brief exclamations or character vocalizations."
                 logger.info(
                     "Faster-Whisper transcription completed",
                     segments_count=len(segments),
-                    words_count=len(full_text.split()),
+                    words_count=word_count,
                     language=info.language,
                 )
                 return {
@@ -238,7 +258,7 @@ async def transcribe_audio(
                     "segments": segments,
                     "provider": "Faster-Whisper (Local Neural Model)",
                     "language": info.language,
-                    "quality_note": None,
+                    "quality_note": quality_note,
                 }
     except Exception as exc:
         logger.warning("Faster-Whisper transcription encountered an error", error=str(exc))

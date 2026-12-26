@@ -7,7 +7,9 @@ import pytest
 from app.db.session import init_db
 
 
+import asyncio
+
 @pytest.fixture(autouse=True, scope="session")
-async def setup_database():
+def setup_database():
     """Ensure database tables exist for test suite."""
-    await init_db()
+    asyncio.run(init_db())

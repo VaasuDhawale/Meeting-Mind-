@@ -50,16 +50,16 @@ def normalize_timestamp_val(val: Any, base_offset: float = 0.0) -> str:
     s_val = str(val).strip().rstrip("s")
     if re.match(r"^\d{1,2}:\d{2}(?::\d{2})?$", s_val):
         return s_val
-    try:
-        f_val = float(s_val)
-        if f_val > 100000:
-            if base_offset > 0:
-                f_val = max(0.0, f_val - base_offset)
-            else:
-                f_val = 0.0
-        return format_seconds(f_val)
-    except (ValueError, TypeError):
-        return s_val
+    num_match = re.search(r"(\d+(?:\.\d+)?)", s_val)
+    if num_match:
+        try:
+            f_val = float(num_match.group(1))
+            if f_val > 100000:
+                f_val = max(0.0, f_val - base_offset) if base_offset > 0 else 0.0
+            return format_seconds(f_val)
+        except (ValueError, TypeError):
+            pass
+    return "00:00"
 
 
 def clean_report_timestamp_string(text: str, base_offset: float = 0.0) -> str:
@@ -349,10 +349,10 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
                 formatted = clean_report_timestamp_string(str(pt))
             story.append(Paragraph(safe_text(formatted), item_line_style))
 
-    # Decisions
-    story.append(Paragraph("Decisions", section_heading_style))
+    # Decisions (only if decisions exist)
     decisions = report.get("decisions") or []
     if decisions:
+        story.append(Paragraph("Decisions", section_heading_style))
         for d in decisions[:2]:
             d_text = d.get("decision") if isinstance(d, dict) else str(d)
             ts = d.get("timestamp") if isinstance(d, dict) else None
@@ -360,18 +360,18 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
             formatted = f"{clean_report_timestamp_string(d_text)} — {ts_norm}" if ts_norm else clean_report_timestamp_string(d_text)
             story.append(Paragraph(safe_text(formatted), item_line_style))
 
-    # Action Items Table
-    story.append(Paragraph("Action Items", section_heading_style))
+    # Action Items Table (only if action items exist or if meeting context requires)
     action_items = report.get("action_items") or []
-    act_rows = [
-        [
-            Paragraph("Owner", table_header_style),
-            Paragraph("Task", table_header_style),
-            Paragraph("Deadline", table_header_style),
-            Paragraph("Status", table_header_style),
-        ]
-    ]
     if action_items:
+        story.append(Paragraph("Action Items", section_heading_style))
+        act_rows = [
+            [
+                Paragraph("Owner", table_header_style),
+                Paragraph("Task", table_header_style),
+                Paragraph("Deadline", table_header_style),
+                Paragraph("Status", table_header_style),
+            ]
+        ]
         for item in action_items[:2]:
             owner = safe_text(item.get("owner") or item.get("assignee") or "None identified")
             task = safe_text(clean_report_timestamp_string(item.get("task", "")))
@@ -383,23 +383,40 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
                 Paragraph(deadline, table_cell_style),
                 Paragraph(status, table_cell_style),
             ])
-    else:
-        act_rows.append([
-            Paragraph("—", table_cell_style),
-            Paragraph("None recorded.", table_cell_style),
-            Paragraph("—", table_cell_style),
-            Paragraph("—", table_cell_style),
-        ])
-
-    act_table = Table(act_rows, colWidths=[90, 270, 100, 80])
-    act_table.setStyle(
-        TableStyle([
-            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-            ("PADDING", (0, 0), (-1, -1), 3),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ])
-    )
-    story.append(act_table)
+        act_table = Table(act_rows, colWidths=[90, 270, 100, 80])
+        act_table.setStyle(
+            TableStyle([
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+                ("PADDING", (0, 0), (-1, -1), 3),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ])
+        )
+        story.append(act_table)
+    elif not is_educational and report.get("session_type") == "business_meeting":
+        story.append(Paragraph("Action Items", section_heading_style))
+        act_rows = [
+            [
+                Paragraph("Owner", table_header_style),
+                Paragraph("Task", table_header_style),
+                Paragraph("Deadline", table_header_style),
+                Paragraph("Status", table_header_style),
+            ],
+            [
+                Paragraph("—", table_cell_style),
+                Paragraph("None recorded.", table_cell_style),
+                Paragraph("—", table_cell_style),
+                Paragraph("—", table_cell_style),
+            ],
+        ]
+        act_table = Table(act_rows, colWidths=[90, 270, 100, 80])
+        act_table.setStyle(
+            TableStyle([
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+                ("PADDING", (0, 0), (-1, -1), 3),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ])
+        )
+        story.append(act_table)
 
     # Open Questions
     open_questions = report.get("open_questions") or []
@@ -443,9 +460,12 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
             story.append(Paragraph(safe_text(clean_report_timestamp_string(m_str)), item_line_style))
         story.append(Spacer(1, 4))
 
-    # Changes From Previous Meeting
-    story.append(Paragraph("Changes From Previous Meeting", section_heading_style))
-    story.append(Spacer(1, 3))
+    # Changes From Previous Meeting (only if active changes recorded)
+    changes = report.get("changes_from_previous")
+    if changes and str(changes).strip() and str(changes).strip() != "None recorded." and not is_educational:
+        story.append(Paragraph("Changes From Previous Meeting", section_heading_style))
+        story.append(Paragraph(safe_text(changes), body_style))
+        story.append(Spacer(1, 3))
 
     # Topics / Mind Map
     mind_map = report.get("topics_mind_map") or []
