@@ -4,6 +4,7 @@ OpenAI Whisper, AssemblyAI, and SpeechRecognition fallback.
 Extracts full text and timestamped segments for rich evidence citation and screenshot alignment.
 """
 
+import asyncio
 import os
 import re
 from typing import Any
@@ -13,11 +14,16 @@ import structlog
 from app.config import settings
 from app.services.assembly_segments import assembly_words_to_segments
 from app.services.file_stream import stream_file_chunks
+from app.services.provider_keys import select_api_key
 
 logger = structlog.get_logger()
 
 # Global model cache to avoid reloading weights repeatedly
 _faster_whisper_model = None
+
+# Local transcription uses one shared model and most of the CPU, so jobs take turns.
+# Waiting jobs queue on the event loop and do not hold a worker thread.
+_local_transcription_lock = asyncio.Lock()
 
 
 def format_seconds(seconds: float | int | str | None, base_offset: float = 0.0) -> str:
@@ -91,107 +97,46 @@ def get_faster_whisper_model():
     return _faster_whisper_model
 
 
-async def transcribe_audio(
-    audio_path: str,
-    custom_api_key: str | None = None,
-    preferred_provider: str | None = None,
-) -> dict[str, Any]:
-    """
-    Transcribe audio using the primary configured provider or local neural Whisper fallback.
-    Returns:
-    {
-        "text": str,
-        "segments": [{"start": float, "end": float, "timestamp": str, "text": str}],
-        "provider": str,
-        "language": str,
-        "quality_note": str | None
-    }
-    """
-    openai_key = custom_api_key or settings.openai_api_key
-    assemblyai_key = custom_api_key or settings.assemblyai_api_key
+def _transcribe_with_openai(audio_path: str, api_key: str) -> dict[str, Any] | None:
+    """Call the OpenAI Whisper API. This blocks, so run it in a worker thread."""
+    from openai import OpenAI
+    client = OpenAI(api_key=api_key)
+    with open(audio_path, "rb") as audio_file:
+        transcript_resp = client.audio.transcriptions.create(
+            model="whisper-1",
+            file=audio_file,
+            response_format="verbose_json",
+        )
+    full_text = getattr(transcript_resp, "text", "")
+    detected_lang = getattr(transcript_resp, "language", "en")
+    segments = []
+    if hasattr(transcript_resp, "segments") and transcript_resp.segments:
+        for seg in transcript_resp.segments:
+            st = float(getattr(seg, "start", 0.0))
+            et = float(getattr(seg, "end", 0.0))
+            txt = getattr(seg, "text", "").strip()
+            if txt:
+                segments.append({
+                    "start": round(st, 2),
+                    "end": round(et, 2),
+                    "timestamp": format_seconds(st),
+                    "text": txt,
+                })
 
-    # 1. OpenAI Whisper API
-    if (preferred_provider == "openai" or not preferred_provider) and openai_key:
-        try:
-            logger.info("Transcribing audio using OpenAI Whisper API")
-            from openai import OpenAI
-            client = OpenAI(api_key=openai_key)
-            with open(audio_path, "rb") as audio_file:
-                transcript_resp = client.audio.transcriptions.create(
-                    model="whisper-1",
-                    file=audio_file,
-                    response_format="verbose_json",
-                )
-            full_text = getattr(transcript_resp, "text", "")
-            detected_lang = getattr(transcript_resp, "language", "en")
-            segments = []
-            if hasattr(transcript_resp, "segments") and transcript_resp.segments:
-                for seg in transcript_resp.segments:
-                    st = float(getattr(seg, "start", 0.0))
-                    et = float(getattr(seg, "end", 0.0))
-                    txt = getattr(seg, "text", "").strip()
-                    if txt:
-                        segments.append({
-                            "start": round(st, 2),
-                            "end": round(et, 2),
-                            "timestamp": format_seconds(st),
-                            "text": txt,
-                        })
+    if full_text:
+        return {
+            "text": full_text.strip(),
+            "segments": segments,
+            "provider": "OpenAI Whisper (whisper-1)",
+            "language": detected_lang,
+            "quality_note": None,
+        }
+    return None
 
-            if full_text:
-                return {
-                    "text": full_text.strip(),
-                    "segments": segments,
-                    "provider": "OpenAI Whisper (whisper-1)",
-                    "language": detected_lang,
-                    "quality_note": None,
-                }
-        except Exception as exc:
-            logger.warning("OpenAI Whisper transcription failed, falling back", error=str(exc))
 
-    # 2. AssemblyAI API
-    if (preferred_provider == "assemblyai" or not preferred_provider) and assemblyai_key:
-        try:
-            logger.info("Transcribing audio using AssemblyAI")
-            headers = {"authorization": assemblyai_key}
-            async with httpx.AsyncClient(timeout=60.0) as http_client:
-                with open(audio_path, "rb") as f:
-                    upload_resp = await http_client.post(
-                        "https://api.assemblyai.com/v2/upload",
-                        headers={**headers, "Content-Length": str(os.fstat(f.fileno()).st_size)},
-                        content=stream_file_chunks(f),
-                    )
-                if upload_resp.status_code == 200:
-                    audio_url = upload_resp.json().get("upload_url")
-                    trans_req = await http_client.post(
-                        "https://api.assemblyai.com/v2/transcript",
-                        headers=headers,
-                        json={"audio_url": audio_url, "speaker_labels": True},
-                    )
-                    trans_id = trans_req.json().get("id")
-                    import asyncio
-                    for _ in range(25):
-                        await asyncio.sleep(2)
-                        status_resp = await http_client.get(
-                            f"https://api.assemblyai.com/v2/transcript/{trans_id}",
-                            headers=headers,
-                        )
-                        data = status_resp.json()
-                        if data.get("status") == "completed":
-                            segments = assembly_words_to_segments(data.get("words", []), format_seconds)
-                            return {
-                                "text": data.get("text", "").strip(),
-                                "segments": segments,
-                                "provider": "AssemblyAI",
-                                "language": data.get("language_code", "en"),
-                                "quality_note": None,
-                            }
-                        elif data.get("status") == "error":
-                            break
-        except Exception as exc:
-            logger.warning("AssemblyAI transcription failed, falling back", error=str(exc))
-
-    # 3. Faster-Whisper Local Neural Model (High performance, zero cost, exact timestamps)
+def _transcribe_locally(audio_path: str) -> dict[str, Any]:
+    """Try Faster-Whisper, then SpeechRecognition. This blocks, so run it in a worker thread."""
+    # 1. Faster-Whisper Local Neural Model (High performance, zero cost, exact timestamps)
     try:
         model = get_faster_whisper_model()
         if model is not None:
@@ -249,7 +194,7 @@ async def transcribe_audio(
     except Exception as exc:
         logger.warning("Faster-Whisper transcription encountered an error", error=str(exc))
 
-    # 4. SpeechRecognition Fallback (chunked for long audio)
+    # 2. SpeechRecognition Fallback (chunked for long audio)
     logger.info("Using SpeechRecognition engine fallback")
     try:
         import speech_recognition as sr
@@ -299,3 +244,78 @@ async def transcribe_audio(
         "language": "en",
         "quality_note": "No intelligible speech detected in vocal stream.",
     }
+
+
+async def transcribe_audio(
+    audio_path: str,
+    custom_api_key: str | None = None,
+    preferred_provider: str | None = None,
+) -> dict[str, Any]:
+    """
+    Transcribe audio using the primary configured provider or local neural Whisper fallback.
+    Returns:
+    {
+        "text": str,
+        "segments": [{"start": float, "end": float, "timestamp": str, "text": str}],
+        "provider": str,
+        "language": str,
+        "quality_note": str | None
+    }
+    """
+    openai_key = select_api_key("openai", preferred_provider, custom_api_key, settings.openai_api_key)
+    assemblyai_key = select_api_key("assemblyai", preferred_provider, custom_api_key, settings.assemblyai_api_key)
+
+    # 1. OpenAI Whisper API
+    if openai_key:
+        try:
+            logger.info("Transcribing audio using OpenAI Whisper API")
+            result = await asyncio.to_thread(_transcribe_with_openai, audio_path, openai_key)
+            if result:
+                return result
+        except Exception as exc:
+            logger.warning("OpenAI Whisper transcription failed, falling back", error=str(exc))
+
+    # 2. AssemblyAI API
+    if assemblyai_key:
+        try:
+            logger.info("Transcribing audio using AssemblyAI")
+            headers = {"authorization": assemblyai_key}
+            async with httpx.AsyncClient(timeout=60.0) as http_client:
+                with open(audio_path, "rb") as f:
+                    upload_resp = await http_client.post(
+                        "https://api.assemblyai.com/v2/upload",
+                        headers={**headers, "Content-Length": str(os.fstat(f.fileno()).st_size)},
+                        content=stream_file_chunks(f),
+                    )
+                if upload_resp.status_code == 200:
+                    audio_url = upload_resp.json().get("upload_url")
+                    trans_req = await http_client.post(
+                        "https://api.assemblyai.com/v2/transcript",
+                        headers=headers,
+                        json={"audio_url": audio_url, "speaker_labels": True},
+                    )
+                    trans_id = trans_req.json().get("id")
+                    for _ in range(25):
+                        await asyncio.sleep(2)
+                        status_resp = await http_client.get(
+                            f"https://api.assemblyai.com/v2/transcript/{trans_id}",
+                            headers=headers,
+                        )
+                        data = status_resp.json()
+                        if data.get("status") == "completed":
+                            segments = assembly_words_to_segments(data.get("words", []), format_seconds)
+                            return {
+                                "text": data.get("text", "").strip(),
+                                "segments": segments,
+                                "provider": "AssemblyAI",
+                                "language": data.get("language_code", "en"),
+                                "quality_note": None,
+                            }
+                        elif data.get("status") == "error":
+                            break
+        except Exception as exc:
+            logger.warning("AssemblyAI transcription failed, falling back", error=str(exc))
+
+    # 3. Local transcription, one job at a time
+    async with _local_transcription_lock:
+        return await asyncio.to_thread(_transcribe_locally, audio_path)

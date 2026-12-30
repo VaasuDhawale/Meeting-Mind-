@@ -5,13 +5,19 @@ All settings are loaded from environment variables (or .env file).
 Pydantic BaseSettings provides validation and type coercion.
 """
 
+import json
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+# pydantic-settings JSON-decodes list settings before validators run, so a plain
+# comma-separated value crashes at startup. NoDecode passes the raw text to
+# Settings.parse_list_setting instead.
+StringList = Annotated[list[str], NoDecode]
 
 
 class Settings(BaseSettings):
@@ -33,7 +39,7 @@ class Settings(BaseSettings):
     # --- Backend ---
     backend_host: str = "0.0.0.0"
     backend_port: int = 8000
-    backend_cors_origins: list[str] = [
+    backend_cors_origins: StringList = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:4173",
@@ -46,21 +52,21 @@ class Settings(BaseSettings):
         "http://127.0.0.1:8000",
     ]
 
-    @field_validator("backend_cors_origins", mode="before")
+    @field_validator(
+        "backend_cors_origins",
+        "allowed_video_extensions",
+        "allowed_audio_extensions",
+        "allowed_document_extensions",
+        mode="before",
+    )
     @classmethod
-    def assemble_cors_origins(cls, v: Any) -> list[str]:
-        """Support comma-separated strings or JSON arrays in BACKEND_CORS_ORIGINS."""
+    def parse_list_setting(cls, v: Any) -> Any:
+        """Accept a comma-separated string or a JSON array. Malformed JSON stops startup."""
         if isinstance(v, str):
             v = v.strip()
-            if v.startswith("[") and v.endswith("]"):
-                import json
-                try:
-                    return json.loads(v)
-                except Exception:
-                    pass
-            return [i.strip() for i in v.split(",") if i.strip()]
-        elif isinstance(v, (list, set, tuple)):
-            return list(v)
+            if v.startswith("["):
+                return json.loads(v)
+            return [item.strip() for item in v.split(",") if item.strip()]
         return v
 
     # --- Database ---
@@ -100,9 +106,9 @@ class Settings(BaseSettings):
     max_video_size_mb: int = 500
     max_media_duration_seconds: int = 7200
     max_document_size_mb: int = 50
-    allowed_video_extensions: list[str] = [".mp4", ".webm", ".mkv", ".avi", ".mov"]
-    allowed_audio_extensions: list[str] = [".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac"]
-    allowed_document_extensions: list[str] = [".pdf", ".pptx", ".ppt", ".txt", ".docx"]
+    allowed_video_extensions: StringList = [".mp4", ".webm", ".mkv", ".avi", ".mov"]
+    allowed_audio_extensions: StringList = [".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac"]
+    allowed_document_extensions: StringList = [".pdf", ".pptx", ".ppt", ".txt", ".docx"]
 
     # --- Processing ---
     media_retention_days: int = 7

@@ -3,6 +3,7 @@ Meeting Intelligence API Endpoints.
 Handles media upload, multimodal AI processing, persistence, dynamic report generation, and multi-format exports.
 """
 
+import asyncio
 import os
 import shutil
 import uuid
@@ -67,7 +68,7 @@ async def analyze_session(
     await save_upload_file(file, saved_media_path, settings.max_video_size_mb)
 
     try:
-        media_duration = probe_duration_seconds(saved_media_path)
+        media_duration = await asyncio.to_thread(probe_duration_seconds, saved_media_path)
         if media_duration > settings.max_media_duration_seconds:
             raise ValueError(f"Media duration exceeds {settings.max_media_duration_seconds} seconds")
     except ValueError as exc:
@@ -85,7 +86,7 @@ async def analyze_session(
         doc_ext = os.path.splitext(clean_doc_name)[1]
         saved_doc_path = os.path.join(session_upload_dir, f"document{doc_ext}")
         await save_upload_file(document, saved_doc_path, settings.max_document_size_mb)
-        doc_structure = extract_document_structure(saved_doc_path)
+        doc_structure = await asyncio.to_thread(extract_document_structure, saved_doc_path)
         doc_text = doc_structure.get("full_text", "")
 
     # 2. Multimodal Video & Audio Processing
@@ -94,9 +95,9 @@ async def analyze_session(
 
     if file_type == "video":
         logger.info("Extracting video keyframes and visual intelligence with OpenCV")
-        video_meta = analyze_video_opencv(saved_media_path, session_id)
+        video_meta = await asyncio.to_thread(analyze_video_opencv, saved_media_path, session_id)
         video_meta["duration_seconds"] = media_duration
-        has_audio = extract_audio_from_video(saved_media_path, audio_path)
+        has_audio = await asyncio.to_thread(extract_audio_from_video, saved_media_path, audio_path)
     else:
         # File is audio
         audio_path = saved_media_path
@@ -189,11 +190,11 @@ async def analyze_session(
     session_dict["transcript_lines"] = ai_results.get("transcript_lines")
     session_dict["transcript_segments"] = transcript_segments
 
-    pdf_file_path = generate_meeting_pdf_report(session_dict, session_id)
+    pdf_file_path = await asyncio.to_thread(generate_meeting_pdf_report, session_dict, session_id)
     session.pdf_path = pdf_file_path
 
     try:
-        docx_file_path = generate_meeting_docx_report(session_dict, session_id)
+        docx_file_path = await asyncio.to_thread(generate_meeting_docx_report, session_dict, session_id)
         session.docx_path = docx_file_path
     except Exception as exc:
         logger.error("Failed to generate Word report on analyze", error=str(exc))
@@ -213,7 +214,7 @@ async def analyze_session(
 )
 async def run_faculty_demo(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Execute complete analysis on real faculty demo dataset."""
-    video_path, agenda_path = ensure_demo_media()
+    video_path, agenda_path = await asyncio.to_thread(ensure_demo_media)
     session_id = str(uuid.uuid4())
     session_upload_dir = os.path.join(settings.upload_dir, session_id)
     os.makedirs(session_upload_dir, exist_ok=True)
@@ -222,15 +223,15 @@ async def run_faculty_demo(db: AsyncSession = Depends(get_db)) -> dict[str, Any]
     dest_video = os.path.join(session_upload_dir, "faculty_demo_meeting.mp4")
     shutil.copyfile(video_path, dest_video)
 
-    doc_structure = extract_document_structure(agenda_path)
+    doc_structure = await asyncio.to_thread(extract_document_structure, agenda_path)
     doc_text = doc_structure.get("full_text", "")
 
     # OpenCV Analysis
-    video_meta = analyze_video_opencv(dest_video, session_id)
+    video_meta = await asyncio.to_thread(analyze_video_opencv, dest_video, session_id)
 
     # Extract audio
     audio_path = os.path.join(session_upload_dir, "extracted_audio.wav")
-    has_audio = extract_audio_from_video(dest_video, audio_path)
+    has_audio = await asyncio.to_thread(extract_audio_from_video, dest_video, audio_path)
 
     # Transcribe
     trans_text = ""
@@ -307,11 +308,11 @@ async def run_faculty_demo(db: AsyncSession = Depends(get_db)) -> dict[str, Any]
     session_dict["transcript_lines"] = ai_results.get("transcript_lines")
     session_dict["transcript_segments"] = trans_segments
 
-    pdf_path = generate_meeting_pdf_report(session_dict, session_id)
+    pdf_path = await asyncio.to_thread(generate_meeting_pdf_report, session_dict, session_id)
     session.pdf_path = pdf_path
 
     try:
-        docx_path = generate_meeting_docx_report(session_dict, session_id)
+        docx_path = await asyncio.to_thread(generate_meeting_docx_report, session_dict, session_id)
         session.docx_path = docx_path
     except Exception as exc:
         logger.error("Failed to generate Word report on demo", error=str(exc))
@@ -430,7 +431,7 @@ async def download_pdf_report(
     pdf_path = session.pdf_path
     if not pdf_path or not os.path.exists(pdf_path):
         # Regenerate on the fly if needed
-        pdf_path = generate_meeting_pdf_report(session.to_dict(), session_id)
+        pdf_path = await asyncio.to_thread(generate_meeting_pdf_report, session.to_dict(), session_id)
         if not pdf_path or not os.path.exists(pdf_path):
             raise HTTPException(status_code=500, detail="Could not generate PDF report")
         session.pdf_path = pdf_path
@@ -476,7 +477,7 @@ async def download_docx_report(
         prev_session = prev_result.scalar_one_or_none()
         prev_data = prev_session.to_dict() if prev_session else None
 
-        docx_path = generate_meeting_docx_report(session.to_dict(), session_id, prev_data)
+        docx_path = await asyncio.to_thread(generate_meeting_docx_report, session.to_dict(), session_id, prev_data)
         if not docx_path or not os.path.exists(docx_path):
             raise HTTPException(status_code=500, detail="Could not generate Word report")
         session.docx_path = docx_path
@@ -508,7 +509,7 @@ async def download_transcript_pdf(
     if not session:
         raise HTTPException(status_code=404, detail="Meeting session not found")
 
-    transcript_pdf_path = generate_transcript_pdf(session.to_dict(), session_id)
+    transcript_pdf_path = await asyncio.to_thread(generate_transcript_pdf, session.to_dict(), session_id)
     if not transcript_pdf_path or not os.path.exists(transcript_pdf_path):
         raise HTTPException(status_code=500, detail="Could not generate transcript PDF")
 

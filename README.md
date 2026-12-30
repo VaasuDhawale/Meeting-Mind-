@@ -59,11 +59,10 @@ Set-Location Meeting-Mind-
 Set-Location backend
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m pip install aiosqlite opencv-python numpy scipy scikit-learn faster-whisper pdfplumber python-pptx python-docx Pillow reportlab
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-The second install command covers packages used by the SQLite, media, analysis and export code that are missing from [the package manifest](backend/pyproject.toml). The first local transcription may download model weights.
+To use OpenAI, install `".[dev,openai]"` instead. The first local transcription may download model weights. If you set up this environment with an earlier version of these steps, run `pip uninstall opencv-python` first, because it clashes with the headless build listed in [the package manifest](backend/pyproject.toml).
 
 Check [API health](http://127.0.0.1:8000/api/v1/health). In development, [Swagger UI](http://127.0.0.1:8000/docs) lists the available requests.
 

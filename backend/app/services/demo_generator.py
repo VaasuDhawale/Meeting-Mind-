@@ -7,6 +7,7 @@ import math
 import os
 import struct
 import subprocess
+import threading
 import wave
 from pathlib import Path
 
@@ -18,12 +19,20 @@ from app.config import settings
 
 logger = structlog.get_logger()
 
+_generation_lock = threading.Lock()
+
 
 def ensure_demo_media() -> tuple[str, str]:
     """
     Creates realistic demo video (with slides) and audio if they do not exist.
     Returns (video_path, document_path).
     """
+    # Requests call this from worker threads, and two must not write the same temp files.
+    with _generation_lock:
+        return _create_missing_demo_media()
+
+
+def _create_missing_demo_media() -> tuple[str, str]:
     os.makedirs(settings.demo_dir, exist_ok=True)
     video_path = os.path.join(settings.demo_dir, "faculty_demo_meeting.mp4")
     agenda_path = os.path.join(settings.demo_dir, "faculty_demo_agenda.txt")

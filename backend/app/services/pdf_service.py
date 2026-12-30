@@ -15,6 +15,8 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.platypus import (
+    CondPageBreak,
+    DocIf,
     Image,
     KeepTogether,
     PageBreak,
@@ -303,6 +305,11 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
 
     story = []
 
+    def add_heading(text: str, room: int = 70) -> None:
+        # Start the next page rather than leave a heading alone at the bottom of this one
+        story.append(CondPageBreak(room))
+        story.append(Paragraph(text, section_heading_style))
+
     # Detect if session is educational
     title_text = report["title"] or "Executive Intelligence Sync"
     is_educational = any(k in title_text.lower() for k in ["organ", "organismo", "biology", "science", "physics", "lecture", "tutorial", "chapter", "animated", "disciplined people", "learning"])
@@ -338,7 +345,7 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
     key_points = report.get("key_discussion_points") or []
     if key_points:
         story.append(Paragraph("Key Discussion Points", section_heading_style))
-        for pt in key_points[:7]:
+        for pt in key_points:
             if isinstance(pt, dict):
                 p_text = pt.get("point") or pt.get("formatted") or ""
                 ts = pt.get("timestamp")
@@ -352,8 +359,8 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
     # Decisions (only if decisions exist)
     decisions = report.get("decisions") or []
     if decisions:
-        story.append(Paragraph("Decisions", section_heading_style))
-        for d in decisions[:2]:
+        add_heading("Decisions")
+        for d in decisions:
             d_text = d.get("decision") if isinstance(d, dict) else str(d)
             ts = d.get("timestamp") if isinstance(d, dict) else None
             ts_norm = normalize_timestamp_val(ts) if ts else None
@@ -363,7 +370,7 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
     # Action Items Table (only if action items exist or if meeting context requires)
     action_items = report.get("action_items") or []
     if action_items:
-        story.append(Paragraph("Action Items", section_heading_style))
+        add_heading("Action Items")
         act_rows = [
             [
                 Paragraph("Owner", table_header_style),
@@ -372,7 +379,7 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
                 Paragraph("Status", table_header_style),
             ]
         ]
-        for item in action_items[:2]:
+        for item in action_items:
             owner = safe_text(item.get("owner") or item.get("assignee") or "None identified")
             task = safe_text(clean_report_timestamp_string(item.get("task", "")))
             deadline = safe_text(item.get("deadline") or item.get("due_date") or "—")
@@ -383,7 +390,7 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
                 Paragraph(deadline, table_cell_style),
                 Paragraph(status, table_cell_style),
             ])
-        act_table = Table(act_rows, colWidths=[90, 270, 100, 80])
+        act_table = Table(act_rows, colWidths=[90, 270, 100, 80], repeatRows=1)
         act_table.setStyle(
             TableStyle([
                 ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
@@ -393,7 +400,7 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
         )
         story.append(act_table)
     elif not is_educational and report.get("session_type") == "business_meeting":
-        story.append(Paragraph("Action Items", section_heading_style))
+        add_heading("Action Items")
         act_rows = [
             [
                 Paragraph("Owner", table_header_style),
@@ -421,23 +428,23 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
     # Open Questions
     open_questions = report.get("open_questions") or []
     if open_questions:
-        story.append(Paragraph("Open Questions", section_heading_style))
-        for q in open_questions[:1]:
+        add_heading("Open Questions")
+        for q in open_questions:
             q_str = q.get("formatted") or f"{q.get('question')} — {normalize_timestamp_val(q.get('timestamp'))}"
             story.append(Paragraph(safe_text(clean_report_timestamp_string(q_str)), item_line_style))
 
     # Risks / Blockers
     risks_blockers = report.get("risks_blockers") or []
     if risks_blockers:
-        story.append(Paragraph("Risks / Blockers", section_heading_style))
-        for r in risks_blockers[:1]:
+        add_heading("Risks / Blockers")
+        for r in risks_blockers:
             r_str = r.get("formatted") or f"{r.get('risk')} — {normalize_timestamp_val(r.get('timestamp'))}"
             story.append(Paragraph(safe_text(clean_report_timestamp_string(r_str)), item_line_style))
 
     # Important Moments (First 3 items fit on Page 1)
     important_moments = report.get("important_moments") or []
     if important_moments:
-        story.append(Paragraph("Important Moments", section_heading_style))
+        add_heading("Important Moments")
         for m in important_moments[:3]:
             m_title = m.get("title", "")
             st_norm = normalize_timestamp_val(m.get("start_timestamp"))
@@ -448,8 +455,9 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
     # =========================================================================
     # PAGE 2: Remaining Important Moments, Changes From Previous Meeting,
     #         Topics / Mind Map, Meeting Screenshots heading & Screenshot 1
+    # A long meeting has already moved past page 1, so it continues without a gap.
     # =========================================================================
-    story.append(PageBreak())
+    story.append(DocIf("doc.page == 1", [PageBreak()]))
 
     if len(important_moments) > 3:
         for m in important_moments[3:10]:
@@ -463,14 +471,14 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
     # Changes From Previous Meeting (only if active changes recorded)
     changes = report.get("changes_from_previous")
     if changes and str(changes).strip() and str(changes).strip() != "None recorded." and not is_educational:
-        story.append(Paragraph("Changes From Previous Meeting", section_heading_style))
+        add_heading("Changes From Previous Meeting")
         story.append(Paragraph(safe_text(changes), body_style))
         story.append(Spacer(1, 3))
 
     # Topics / Mind Map
     mind_map = report.get("topics_mind_map") or []
     if mind_map:
-        story.append(Paragraph("Topics / Mind Map", section_heading_style))
+        add_heading("Topics / Mind Map")
         story.append(Paragraph(safe_text(title_text), mind_map_root_style))
         for node in mind_map[:6]:
             prefix = "" if str(node).startswith("→") else "→ "
@@ -500,7 +508,7 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
     # Screenshot 1 goes on Page 2 directly under Meeting Screenshots heading
     if valid_keyframes:
         screenshots_heading = "Video Screenshots" if is_educational else "Meeting Screenshots"
-        story.append(Paragraph(screenshots_heading, section_heading_style))
+        add_heading(screenshots_heading, room=290)  # the screenshot follows on the same page
         story.append(Spacer(1, 3))
 
         first_kf = valid_keyframes[0]
@@ -560,6 +568,11 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
         raw_lines = [l.strip() for l in report["transcript"].splitlines() if l.strip()]
         for l in raw_lines:
             transcript_lines.append({"formatted": l})
+
+    # With nothing after it, the break after page 1 or a spacer that no longer fits would
+    # leave an empty page
+    if isinstance(story[-1], (DocIf, Spacer)):
+        story.pop()
 
     if transcript_lines:
         story.append(PageBreak())

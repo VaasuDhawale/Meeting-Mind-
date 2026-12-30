@@ -4,9 +4,11 @@ Supports OpenAI GPT models, Google Gemini, and a robust local ML/NLP pipeline (s
 Generates verifiable, evidence-backed intelligence matching high-level executive meeting reports (SessionMind format).
 """
 
+import asyncio
 import json
 import os
 import re
+from textwrap import shorten
 from typing import Any
 
 import httpx
@@ -16,6 +18,8 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 from app.config import settings
+from app.services.action_items import find_assignments, known_people
+from app.services.provider_keys import select_api_key
 
 logger = structlog.get_logger()
 
@@ -212,6 +216,11 @@ def parse_speakers_from_text(text: str, duration_seconds: float) -> list[dict[st
     return speakers
 
 
+def _capitalize_first(text: str) -> str:
+    """Change the first letter only. str.capitalize() would also turn "PDF" into "pdf"."""
+    return text[:1].upper() + text[1:]
+
+
 def run_local_ml_pipeline(
     combined_text: str,
     video_metadata: dict[str, Any],
@@ -255,10 +264,17 @@ def run_local_ml_pipeline(
             "text": s.get("text", "").strip(),
         })
 
-    # Build sentences list
+    # Build sentences list. "Dr. Mehta" is not the end of a sentence. "p.m." and "etc." only end
+    # one before a capital letter that does not start a weekday: "by 5 p.m. on Friday", "by 5 p.m.
+    # Friday".
     raw_sentences = [
         s.strip()
-        for s in re.split(r"(?<=[.!?])\s+", cleaned_text)
+        for s in re.split(
+            r"(?<=[.!?])(?<!\b[DM]r\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bProf\.)"
+            r"(?<![ap]\.m\.)(?<!\betc\.)\s+"
+            r"|(?:(?<=[ap]\.m\.)|(?<=\betc\.))\s+(?=[A-Z])(?!(?:[MWFS]|T[hu])\w+day\b)",
+            cleaned_text,
+        )
         if len(s.strip()) > 8
     ]
     seen_sents = set()
@@ -496,47 +512,38 @@ def run_local_ml_pipeline(
         action_items = []
         if session_type == "business_meeting":
             seen_tasks = set()
-            attendee_names = [s["name"] for s in speakers] if speakers else []
+            people = known_people(speakers, combined_text)
 
             for sent in sentences:
                 # Check for "Action item: ...", or "<Person> will/to/must/should <task> by <deadline>"
                 # Also handle compound sentences with "Action item: X will ... Y will ..."
-                action_chunks = re.split(r"(?<=[.;])\s+|Action item:\s*", sent, flags=re.IGNORECASE)
+                # A new line only ends a task before a bullet, number or blank line: PDF text wraps.
+                action_chunks = re.split(
+                    r"(?<=;)\s+|\n\s*(?:\n|[-*•]|\d+[.)])\s*|Action item:\s*",
+                    sent,
+                    flags=re.IGNORECASE,
+                )
                 for chunk in action_chunks:
                     chunk = chunk.strip().rstrip(".")
                     if not chunk or len(chunk) < 10:
                         continue
-                    # Match "<Name> will/must/should/to <task> by/before <date>"
-                    m = re.search(
-                        r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+(?:will|must|should|to|needs to)\s+([^,;]+?)(?:\s+(?:by|before|on)\s+([A-Za-z0-9\s]+))?$",
-                        chunk,
-                        re.IGNORECASE,
-                    )
-                    if m:
-                        cand_name = m.group(1).strip()
-                        task_desc = m.group(2).strip()
-                        due_desc = m.group(3).strip() if m.group(3) else "None identified"
-                        # Verify cand_name is either in attendees or looks like a proper name
-                        matched_owner = None
-                        for att in attendee_names:
-                            if cand_name.lower() in att.lower() or att.lower() in cand_name.lower():
-                                matched_owner = att
-                                break
-                        if not matched_owner and len(cand_name.split()) <= 2 and cand_name.lower() not in ["it", "this", "that", "there", "what", "how", "we"]:
-                            matched_owner = cand_name
-
-                        if matched_owner and len(task_desc) > 8 and task_desc.lower() not in seen_tasks:
-                            seen_tasks.add(task_desc.lower())
+                    for owner, task_desc, deadline in find_assignments(chunk, people):
+                        due_desc = deadline or "None identified"
+                        # Skip fragments, but keep short tasks with a date: "call Sam tomorrow"
+                        is_task = len(task_desc) > 8 or (deadline and " " in task_desc)
+                        # Two people can be given the same task, so remember the owner as well
+                        if is_task and (owner, task_desc.lower()) not in seen_tasks:
+                            seen_tasks.add((owner, task_desc.lower()))
                             ts = get_timestamp_for_text(chunk)
                             priority = "High" if "tomorrow" in due_desc.lower() or "friday" in due_desc.lower() or "urgent" in chunk.lower() else "Medium"
-                            deadline_formatted = f"By {due_desc.capitalize()}" if not due_desc.lower().startswith("by ") and due_desc != "None identified" else due_desc
+                            task = shorten(_capitalize_first(task_desc), 200, placeholder=" …")
                             action_items.append({
-                                "task": task_desc.capitalize()[:120],
-                                "owner": matched_owner,
-                                "assignee": matched_owner,
+                                "task": task,
+                                "owner": owner,
+                                "assignee": owner,
                                 "priority": priority,
-                                "deadline": deadline_formatted,
-                                "due_date": deadline_formatted,
+                                "deadline": due_desc,
+                                "due_date": due_desc,
                                 "status": "pending",
                                 "evidence": chunk,
                                 "timestamp": ts,
@@ -555,7 +562,9 @@ def run_local_ml_pipeline(
                     matches = re.findall(dp, sent, re.IGNORECASE)
                     for m in matches:
                         cleaned_dec = m.strip()
-                        cleaned_dec = re.sub(r"^(?:that|to)\s+", "", cleaned_dec, flags=re.IGNORECASE).capitalize()
+                        cleaned_dec = _capitalize_first(
+                            re.sub(r"^(?:that|to)\s+", "", cleaned_dec, flags=re.IGNORECASE)
+                        )
                         if len(cleaned_dec) > 12 and cleaned_dec.lower() not in seen_dec:
                             seen_dec.add(cleaned_dec.lower())
                             ts = get_timestamp_for_text(sent)
@@ -614,7 +623,7 @@ def run_local_ml_pipeline(
                     et = s_chunk[-1]["timestamp"]
                     core_text = s_chunk[0]["text"]
                     title_match = re.search(r"^([^,.;]+)", core_text)
-                    m_title = title_match.group(1).strip().capitalize() if title_match else core_text[:40]
+                    m_title = _capitalize_first(title_match.group(1).strip()) if title_match else core_text[:40]
                     important_moments.append({
                         "title": m_title[:50],
                         "start_timestamp": st,
@@ -731,9 +740,6 @@ async def run_openai_pipeline(
     transcript_segments: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Execute LLM synthesis with OpenAI matching SessionMind report layout."""
-    from openai import OpenAI
-    client = OpenAI(api_key=api_key)
-
     prompt = f"""
 Analyze the following session content and produce a rich, factual intelligence report.
 Input transcript and notes:
@@ -790,17 +796,21 @@ Produce JSON format with EXACTLY these keys:
 Only include verified items supported by the input text. Return pure JSON only.
 """
 
-    response = client.chat.completions.create(
-        model="gpt-4o-mini",
-        messages=[
-            {"role": "system", "content": "You are a professional Video & Meeting Intelligence AI specializing in structured, factual intelligence reports."},
-            {"role": "user", "content": prompt},
-        ],
-        response_format={"type": "json_object"},
-        temperature=0.2,
-    )
-    content = response.choices[0].message.content or "{}"
-    result = json.loads(content)
+    def request_report() -> str:
+        from openai import OpenAI
+        client = OpenAI(api_key=api_key)
+        response = client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[
+                {"role": "system", "content": "You are a professional Video & Meeting Intelligence AI specializing in structured, factual intelligence reports."},
+                {"role": "user", "content": prompt},
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.2,
+        )
+        return response.choices[0].message.content or "{}"
+
+    result = json.loads(await asyncio.to_thread(request_report))
     result["ai_provider"] = "OpenAI GPT-4o-mini"
     return result
 
@@ -812,7 +822,7 @@ async def run_gemini_pipeline(
     transcript_segments: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Execute LLM synthesis with Google Gemini API matching SessionMind report layout."""
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={api_key}"
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
     system_instruction = (
         "You are an AI video and meeting intelligence analyst. Produce JSON output with keys: "
         "session_type ('educational_video' or 'business_meeting'), "
@@ -839,13 +849,22 @@ async def run_gemini_pipeline(
     }
 
     async with httpx.AsyncClient(timeout=45.0) as http_client:
-        resp = await http_client.post(url, json=payload)
+        # The key goes in a header because URLs end up in logs and error messages.
+        resp = await http_client.post(url, json=payload, headers={"x-goog-api-key": api_key})
         resp.raise_for_status()
         data = resp.json()
         candidate = data["candidates"][0]["content"]["parts"][0]["text"]
         result = json.loads(candidate)
         result["ai_provider"] = "Google Gemini 1.5 Flash"
         return result
+
+
+def _first_identified(*values: Any) -> Any:
+    """Return the first real value. LLMs also send null, "" or the word "None" for a gap."""
+    for value in values:
+        if value and str(value).strip().lower() not in {"", "none", "null"}:
+            return value
+    return "None identified"
 
 
 def sanitize_llm_intelligence_result(res: dict[str, Any], session_type: str) -> dict[str, Any]:
@@ -855,6 +874,12 @@ def sanitize_llm_intelligence_result(res: dict[str, Any], session_type: str) -> 
     if st == "educational_video":
         res["action_items"] = []
         res["decisions"] = []
+
+    # The prompts ask for owner/deadline, but the dashboard reads assignee/due_date
+    for item in res.get("action_items") or []:
+        if isinstance(item, dict):
+            item["owner"] = item["assignee"] = _first_identified(item.get("owner"), item.get("assignee"))
+            item["deadline"] = item["due_date"] = _first_identified(item.get("deadline"), item.get("due_date"))
 
     # Clean key discussion points
     clean_kdp = []
@@ -937,23 +962,26 @@ async def analyze_meeting_intelligence(
 
     combined_text = "\n\n".join(combined_sections).strip()
 
-    openai_key = custom_api_key or settings.openai_api_key
-    google_key = custom_api_key or settings.google_ai_api_key
+    openai_key = select_api_key("openai", preferred_provider, custom_api_key, settings.openai_api_key)
+    google_key = select_api_key("gemini", preferred_provider, custom_api_key, settings.google_ai_api_key)
     detected_st = detect_session_type(session_title or "", combined_text, video_metadata, document_structure)
 
+    def run_local() -> dict[str, Any]:
+        return run_local_ml_pipeline(
+            combined_text,
+            video_metadata,
+            document_structure=document_structure,
+            transcript_segments=transcript_segments,
+            session_title=session_title,
+        )
+
     # 1. Try OpenAI if configured
-    if (preferred_provider == "openai" or not preferred_provider) and openai_key:
+    if openai_key:
         try:
             logger.info("Executing OpenAI Intelligence pipeline")
             llm_res = await run_openai_pipeline(combined_text, video_metadata, openai_key, transcript_segments)
             llm_res = sanitize_llm_intelligence_result(llm_res, detected_st)
-            local_aux = run_local_ml_pipeline(
-                combined_text,
-                video_metadata,
-                document_structure=document_structure,
-                transcript_segments=transcript_segments,
-                session_title=session_title,
-            )
+            local_aux = await asyncio.to_thread(run_local)
             llm_res["augmented_keyframes"] = local_aux.get("augmented_keyframes", [])
             llm_res["transcript_lines"] = local_aux.get("transcript_lines", [])
             return llm_res
@@ -961,18 +989,12 @@ async def analyze_meeting_intelligence(
             logger.warning("OpenAI pipeline failed, falling back", error=str(exc))
 
     # 2. Try Gemini if configured
-    if (preferred_provider == "gemini" or not preferred_provider) and google_key:
+    if google_key:
         try:
             logger.info("Executing Gemini Intelligence pipeline")
             llm_res = await run_gemini_pipeline(combined_text, video_metadata, google_key, transcript_segments)
             llm_res = sanitize_llm_intelligence_result(llm_res, detected_st)
-            local_aux = run_local_ml_pipeline(
-                combined_text,
-                video_metadata,
-                document_structure=document_structure,
-                transcript_segments=transcript_segments,
-                session_title=session_title,
-            )
+            local_aux = await asyncio.to_thread(run_local)
             llm_res["augmented_keyframes"] = local_aux.get("augmented_keyframes", [])
             llm_res["transcript_lines"] = local_aux.get("transcript_lines", [])
             return llm_res
@@ -981,10 +1003,4 @@ async def analyze_meeting_intelligence(
 
     # 3. Local Scikit-learn + TextRank Engine Fallback
     logger.info("Executing Local ML/NLP Intelligence pipeline (TF-IDF & TextRank)")
-    return run_local_ml_pipeline(
-        combined_text,
-        video_metadata,
-        document_structure=document_structure,
-        transcript_segments=transcript_segments,
-        session_title=session_title,
-    )
+    return await asyncio.to_thread(run_local)
