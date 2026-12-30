@@ -75,9 +75,10 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    # --- Static Files Mount (Keyframes, Reports, Uploads) ---
-    os.makedirs(settings.storage_dir, exist_ok=True)
-    app.mount("/static", StaticFiles(directory=settings.storage_dir), name="static")
+    # --- Static Files Mount ---
+    # Only the extracted video frames: recordings and reports in the same storage stay private
+    os.makedirs(settings.keyframes_dir, exist_ok=True)
+    app.mount("/static/keyframes", StaticFiles(directory=settings.keyframes_dir), name="keyframes")
 
     # --- Routers ---
     app.include_router(health_router, prefix="/api/v1")

@@ -1,0 +1,45 @@
+# =============================================================================
+# Docker Compose — n8n Automation (optional)
+# =============================================================================
+# Usage:
+#   docker compose -f docker-compose.n8n.yml up -d     (start n8n and the test inbox)
+#   docker compose -f docker-compose.n8n.yml down      (stop, keeps workflows and credentials)
+#   docker compose -f docker-compose.n8n.yml down -v   (stop + delete all n8n data)
+#
+# Inside n8n, the backend on this computer is http://host.docker.internal:8000
+# =============================================================================
+
+name: meetingmind-n8n
+
+services:
+  # ---------------------------------------------------------------------------
+  # n8n (http://localhost:5678)
+  # ---------------------------------------------------------------------------
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:3.7.6
+    container_name: meetingmind-n8n
+    # Do not pass the backend's .env file: n8n has its own setting named N8N_WEBHOOK_URL
+    environment:
+      GENERIC_TIMEZONE: Asia/Kolkata      # Schedules and dates in workflows
+      TZ: Asia/Kolkata                    # Clock of the container
+      N8N_FORMDATA_FILE_SIZE_MAX: "500"   # MiB, same as MAX_VIDEO_SIZE_MB of the backend
+    ports:
+      - "127.0.0.1:5678:5678"             # Only reachable from this computer
+    volumes:
+      - n8n_data:/home/node/.n8n
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Mailpit (test inbox, http://localhost:8025)
+  # ---------------------------------------------------------------------------
+  # Catches the emails that n8n sends to mailpit:1025. They are not delivered to anyone.
+  # The inbox is empty again after every restart.
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    container_name: meetingmind-mailpit
+    ports:
+      - "127.0.0.1:8025:8025"             # Only reachable from this computer
+    restart: unless-stopped
+
+volumes:
+  n8n_data:

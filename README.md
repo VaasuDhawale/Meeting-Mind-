@@ -82,7 +82,7 @@ Open [the dashboard](http://127.0.0.1:5173). [Vite](frontend/vite.config.ts) for
 
 - **Configuration** — With the commands above, [the settings module](backend/app/config.py) reads `backend/.env`. Use the defaults for the local demo. Keep credentials out of Git.
 - **Network access** — Configured cloud providers can receive meeting content. The speech recognition fallback can also call Google if SpeechRecognition is installed. Review the selected processing path before using sensitive recordings.
-- **File access** — [The API](backend/app/main.py) serves its storage directory under `/static`. Keep this development setup on loopback and use sample material for demonstrations.
+- **File access** — [The API](backend/app/main.py) serves only the extracted video frames, under `/static/keyframes`. It has no login, so keep this development setup on loopback and use sample material for demonstrations.
 
 ## API
 
