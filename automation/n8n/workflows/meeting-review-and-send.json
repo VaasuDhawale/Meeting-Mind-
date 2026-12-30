@@ -1,0 +1,308 @@
+{
+  "id": "meetingReviewAndSend",
+  "name": "MeetingMind: review and send minutes",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Before you publish\n1. **Meeting completed**: choose your Header Auth credential.\n2. **Settings**: enter the real addresses. The example.com ones are for the test inbox.\n3. **Ask the reviewer** and **Send minutes**: choose your SMTP credential.",
+        "height": 200,
+        "width": 620
+      },
+      "id": "37b5a275-1028-570c-a105-2801fb226437",
+      "name": "Before you publish",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -240
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "meetingmind-completed",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "ca85c45d-38e6-5968-bb5e-4287dba78f73",
+      "name": "Meeting completed",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "81ba803c-379a-5b29-acca-86aecb3b381d"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "reviewer_email",
+              "name": "reviewer_email",
+              "value": "reviewer@example.com",
+              "type": "string"
+            },
+            {
+              "id": "participant_emails",
+              "name": "participant_emails",
+              "value": "participant1@example.com, participant2@example.com",
+              "type": "string"
+            },
+            {
+              "id": "sender_email",
+              "name": "sender_email",
+              "value": "meetingmind@example.com",
+              "type": "string"
+            },
+            {
+              "id": "review_hours",
+              "name": "review_hours",
+              "value": 48,
+              "type": "number"
+            },
+            {
+              "id": "backend_url",
+              "name": "backend_url",
+              "value": "http://host.docker.internal:8000",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "491ff035-2f84-5fba-a4bd-8be31644dca6",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Stops with a clear message before anything is sent\nconst settings = $('Settings').first().json;\nconst event = $('Meeting completed').first().json.body;\n\nconst check = (ok, message) => { if (!ok) throw new Error(message); };\n\ncheck(String(settings.reviewer_email).includes('@'), 'Settings: \"reviewer_email\" is not an email address.');\ncheck(String(settings.participant_emails).includes('@'), 'Settings: \"participant_emails\" has no email address.');\ncheck(settings.review_hours > 0, 'Settings: \"review_hours\" must be greater than 0.');\n\ncheck(event?.event === 'meeting.completed', 'The event is not \"meeting.completed\".');\ncheck(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(event.session_id), 'The event has no valid session_id.');\ncheck(Array.isArray(event.decisions) && Array.isArray(event.action_items), 'The event has no lists of decisions and action_items.');\n\nreturn [{ json: event }];"
+      },
+      "id": "368835ed-add4-5967-a9ab-bc107981b910",
+      "name": "Validate event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const event = $input.first().json;\nconst settings = $('Settings').first().json;\n\n// Titles and summaries can contain anything, so special characters become numeric codes.\n// Not &lt; and &gt;: \"Send and Wait for Response\" turns those back into real HTML, and \\n into a line break.\nconst safe = (value) => String(value ?? '').replace(/[&<>\"'\\\\]/g, (char) => `&#${char.charCodeAt(0)};`);\nconst orNone = (value) => safe(value || 'None identified');\nconst list = (lines) => lines.length ? `<ul>${lines.map((line) => `<li>${line}</li>`).join('')}</ul>` : '<p>None identified</p>';\n\nconst title = `${event.is_demo ? '[Demo] ' : ''}${event.title}`;\nconst date = DateTime.fromISO(event.created_at).toFormat('d LLLL yyyy, HH:mm');\nconst length = `${Math.max(1, Math.round((event.duration_seconds ?? 0) / 60))} min`;\nconst decisions = event.decisions.map((decision) => safe(decision));\nconst tasks = event.action_items.map((item) =>\n  `${safe(item.task)}<div>Owner: <b>${orNone(item.owner)}</b>, deadline: ${orNone(item.deadline)}</div>`);\n\nconst draft = `\n<h2>${safe(title)}</h2>\n<p>${date} | ${length} | ${safe(event.ai_provider)}</p>\n<h3>Summary</h3>\n<p style=\"white-space: pre-line\">${safe(event.summary)}</p>\n<h3>Decisions</h3>\n${list(decisions)}\n<h3>Tasks</h3>\n${list(tasks)}`;\n\nreturn [{\n  json: {\n    review_subject: `Please review: ${title}`,\n    review_message: `<div style=\"text-align: left; color: #333333\">\n<p>Please check this draft. \"Approve\" emails it with the PDF report to ${safe(settings.participant_emails)}.\nIf there is no answer within ${safe(settings.review_hours)} hours, nothing is sent.</p>${draft}</div>`,\n    minutes_subject: `Minutes: ${title}`,\n    minutes_html: `<div style=\"font-family: Arial, sans-serif; color: #333333\">${draft}\n<p>The full report is attached as a PDF.</p></div>`,\n  },\n}];"
+      },
+      "id": "d0106754-fbfa-5d76-8805-252394ebe36e",
+      "name": "Build emails",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "sendAndWait",
+        "fromEmail": "={{ $('Settings').first().json.sender_email }}",
+        "toEmail": "={{ $('Settings').first().json.reviewer_email }}",
+        "subject": "={{ $json.review_subject }}",
+        "message": "={{ $json.review_message }}",
+        "responseType": "approval",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Approve",
+            "disapproveLabel": "Decline"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": "={{ $('Settings').first().json.review_hours }}",
+              "resumeUnit": "hours"
+            }
+          },
+          "appendAttribution": false
+        }
+      },
+      "id": "e3eca828-6ba0-5d01-9fef-1800aa69c78d",
+      "name": "Ask the reviewer",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        0
+      ],
+      "webhookId": "72270bbc-e8d8-5acf-85f8-7908526da632"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "approved",
+              "leftValue": "={{ $json.data?.approved === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "dc24a545-c8e5-5997-adf8-52a463078b18",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1100,
+        0
+      ],
+      "notesInFlow": true,
+      "notes": "A decline or no answer ends here"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Settings').first().json.backend_url }}/api/v1/sessions/{{ $('Validate event').first().json.session_id }}/pdf",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "5b805c81-b7c9-5b7a-8ff6-114f3ae2402b",
+      "name": "Get PDF report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $('Settings').first().json.sender_email }}",
+        "toEmail": "={{ $('Settings').first().json.participant_emails }}",
+        "subject": "={{ $('Build emails').first().json.minutes_subject }}",
+        "emailFormat": "html",
+        "html": "={{ $('Build emails').first().json.minutes_html }}",
+        "options": {
+          "appendAttribution": false,
+          "fileAttachments": "data"
+        }
+      },
+      "id": "492e66cd-6ce9-54a9-8d2c-db5bf31c7a06",
+      "name": "Send minutes",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Meeting completed": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Validate event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate event": {
+      "main": [
+        [
+          {
+            "node": "Build emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build emails": {
+      "main": [
+        [
+          {
+            "node": "Ask the reviewer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask the reviewer": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Get PDF report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get PDF report": {
+      "main": [
+        [
+          {
+            "node": "Send minutes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

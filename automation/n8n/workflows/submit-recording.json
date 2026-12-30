@@ -1,0 +1,160 @@
+{
+  "id": "meetingSubmitRecording",
+  "name": "MeetingMind: submit a recording",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## No credentials needed\nThe form starts the same analysis as the dashboard. The workflow *review and send minutes* sends the emails afterwards.\n\nIf no email arrives, look under **Executions**: only failed runs are kept there, so that n8n does not store a second copy of every recording.",
+        "height": 200,
+        "width": 400
+      },
+      "id": "c5e8f4db-85bc-5ac7-9be3-9821a8941257",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -240
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "none",
+        "formTitle": "Submit a meeting recording",
+        "formDescription": "Up to 500 MB and 2 hours. The reviewer gets the draft minutes by email.\n\nlocal_ml keeps the recording on this computer, but only finds tasks and decisions if the agenda has a line like \"Attendees: Priya Sharma, David Chen\". The other modes can send the recording to a cloud service.",
+        "formFields": {
+          "values": [
+            {
+              "fieldName": "title",
+              "fieldLabel": "Title",
+              "fieldType": "text",
+              "requiredField": true
+            },
+            {
+              "fieldName": "recording",
+              "fieldLabel": "Recording",
+              "fieldType": "file",
+              "multipleFiles": false,
+              "acceptFileTypes": ".mp4, .webm, .mkv, .avi, .mov, .mp3, .wav, .m4a, .ogg, .flac, .aac",
+              "requiredField": true
+            },
+            {
+              "fieldName": "agenda",
+              "fieldLabel": "Agenda (PDF, PPTX or TXT, optional)",
+              "fieldType": "file",
+              "multipleFiles": false,
+              "acceptFileTypes": ".pdf, .pptx, .txt"
+            },
+            {
+              "fieldName": "mode",
+              "fieldLabel": "Analysis mode",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "local_ml"
+                  },
+                  {
+                    "option": "auto"
+                  },
+                  {
+                    "option": "openai"
+                  },
+                  {
+                    "option": "gemini"
+                  }
+                ]
+              },
+              "defaultValue": "local_ml",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "onReceived",
+        "options": {
+          "path": "meetingmind-recording",
+          "buttonLabel": "Start the analysis",
+          "appendAttribution": false,
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "text",
+              "formSubmittedText": "The analysis has started. This can take a while for long recordings. You can close this page."
+            }
+          }
+        }
+      },
+      "id": "c37a109c-1c49-566c-a859-269b035f751f",
+      "name": "Recording form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.8,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "642e37c3-a70f-5d3f-aefb-d332e3e30d67"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8000/api/v1/sessions/analyze",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formData",
+              "name": "title",
+              "value": "={{ $json.title }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "provider",
+              "value": "={{ $json.mode }}"
+            },
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "recording"
+            },
+            {
+              "parameterType": "={{ $binary.agenda ? 'formBinaryData' : 'formData' }}",
+              "name": "document",
+              "value": "",
+              "inputDataFieldName": "agenda"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 3600000
+        }
+      },
+      "id": "5e43329b-70c5-50b1-9971-4736456eb50c",
+      "name": "Analyse recording",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        220,
+        0
+      ],
+      "retryOnFail": false
+    }
+  ],
+  "connections": {
+    "Recording form": {
+      "main": [
+        [
+          {
+            "node": "Analyse recording",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none"
+  }
+}
