@@ -14,6 +14,11 @@ def generate_uuid() -> str:
     return str(uuid.uuid4())
 
 
+def utc_now() -> datetime:
+    """Without a time zone, because the PostgreSQL driver refuses it for these columns."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 class MeetingSession(Base):
     """Stores meeting intelligence sessions and multimodal analysis results."""
 
@@ -23,8 +28,8 @@ class MeetingSession(Base):
     title = Column(String(255), nullable=False, default="Untitled Meeting")
     status = Column(String(50), nullable=False, default="pending")  # pending, processing, completed, failed
     error_message = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
-    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
 
     # Media metadata
     source_filename = Column(String(255), nullable=True)
@@ -57,6 +62,12 @@ class MeetingSession(Base):
     pdf_path = Column(String(500), nullable=True)
     docx_path = Column(String(500), nullable=True)
 
+    # n8n automation: disabled, pending, sent or failed. "sent" means that n8n received the event.
+    automation_status = Column(
+        String(20), nullable=False, default="disabled", server_default="disabled"
+    )
+    automation_error = Column(Text, nullable=True)
+
     def to_dict(self) -> dict[str, Any]:
         """Convert model to dictionary for API response."""
         return {
@@ -85,6 +96,8 @@ class MeetingSession(Base):
             "evidence": self.evidence or [],
             "has_pdf": bool(self.pdf_path),
             "has_docx": bool(self.docx_path),
+            "automation_status": self.automation_status,
+            "automation_error": self.automation_error,
             "meeting_overview": (self.video_analysis or {}).get("meeting_overview"),
             "key_discussion_points": (self.video_analysis or {}).get("key_discussion_points", []),
             "open_questions": (self.video_analysis or {}).get("open_questions", []),

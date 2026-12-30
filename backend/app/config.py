@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from typing import Annotated, Any
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -101,6 +101,11 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     assemblyai_api_key: str = ""
     google_ai_api_key: str = ""
+
+    # --- n8n Automation ---
+    n8n_webhook_url: str = ""  # empty = off
+    n8n_webhook_secret: str = ""
+    n8n_timeout_seconds: float = Field(10, gt=0)
 
     # --- File Upload Limits ---
     max_video_size_mb: int = 500

@@ -17,6 +17,7 @@ from app.api.v1.health import router as health_router
 from app.api.v1.sessions import router as sessions_router
 from app.config import settings
 from app.db.session import init_db
+from app.services.automation_service import fail_interrupted_sends
 from app.services.demo_generator import ensure_demo_media
 
 logger = structlog.get_logger()
@@ -37,6 +38,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Initialize SQLite / PostgreSQL tables automatically
     try:
         await init_db()
+        await fail_interrupted_sends()
         logger.info("Database tables initialized successfully")
     except Exception as exc:
         logger.error("Failed to initialize database", error=str(exc))

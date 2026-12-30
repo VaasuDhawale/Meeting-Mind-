@@ -10,14 +10,15 @@ import uuid
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db.models import MeetingSession
 from app.db.session import get_db
+from app.services.automation_service import send_meeting_completed
 from app.services.demo_generator import ensure_demo_media
 from app.services.media_service import (
     analyze_video_opencv,
@@ -39,12 +40,25 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/sessions", tags=["Sessions"])
 
 
+async def _save_meeting(
+    session: MeetingSession, db: AsyncSession, background_tasks: BackgroundTasks
+) -> dict[str, Any]:
+    """Store a finished analysis. n8n is told about it after the response has been sent."""
+    session.automation_status = "pending" if settings.n8n_webhook_url else "disabled"
+    db.add(session)
+    await db.commit()
+    if session.automation_status == "pending":
+        background_tasks.add_task(send_meeting_completed, session.id)
+    return session.to_dict()
+
+
 @router.post(
     "/analyze",
     summary="Analyze Video/Audio Meeting Session",
     description="Upload a video or audio meeting session with optional document to execute the full multimodal AI pipeline.",
 )
 async def analyze_session(
+    background_tasks: BackgroundTasks,
     title: str = Form("Meeting Intelligence Session"),
     file: UploadFile = Form(...),
     document: UploadFile | None = Form(None),
@@ -199,12 +213,9 @@ async def analyze_session(
     except Exception as exc:
         logger.error("Failed to generate Word report on analyze", error=str(exc))
 
-    db.add(session)
-    await db.commit()
-    await db.refresh(session)
-
+    result = await _save_meeting(session, db, background_tasks)
     logger.info("Meeting session analysis successfully completed", session_id=session_id)
-    return session.to_dict()
+    return result
 
 
 @router.post(
@@ -212,7 +223,9 @@ async def analyze_session(
     summary="Run Faculty Demo Analysis",
     description="Runs the real end-to-end multimodal pipeline using realistic pre-packaged sample meeting data.",
 )
-async def run_faculty_demo(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def run_faculty_demo(
+    background_tasks: BackgroundTasks, db: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
     """Execute complete analysis on real faculty demo dataset."""
     video_path, agenda_path = await asyncio.to_thread(ensure_demo_media)
     session_id = str(uuid.uuid4())
@@ -317,11 +330,38 @@ async def run_faculty_demo(db: AsyncSession = Depends(get_db)) -> dict[str, Any]
     except Exception as exc:
         logger.error("Failed to generate Word report on demo", error=str(exc))
 
-    db.add(session)
-    await db.commit()
-    await db.refresh(session)
+    return await _save_meeting(session, db, background_tasks)
 
-    return session.to_dict()
+
+@router.post(
+    "/{session_id}/notify",
+    summary="Send Meeting to n8n Again",
+    description="Repeats the meeting.completed event and waits for the result. "
+    "The reviewer can get a second email if n8n already received the first event.",
+)
+async def notify_n8n(session_id: str, db: AsyncSession = Depends(get_db)) -> dict[str, str | None]:
+    """Send a meeting to n8n again, whether or not it was sent before."""
+    if not await db.scalar(select(MeetingSession.id).where(MeetingSession.id == session_id)):
+        raise HTTPException(status_code=404, detail="Meeting session not found")
+    if not settings.n8n_webhook_url:
+        raise HTTPException(status_code=409, detail="n8n is off because N8N_WEBHOOK_URL is empty")
+
+    # Check and change in one statement, so that a double click cannot send the event twice
+    started = await db.execute(
+        update(MeetingSession)
+        .where(MeetingSession.id == session_id, MeetingSession.automation_status != "pending")
+        .values(automation_status="pending", automation_error=None)
+    )
+    await db.commit()
+    if not started.rowcount:
+        raise HTTPException(status_code=409, detail="This meeting is already being sent to n8n")
+
+    error = await send_meeting_completed(session_id)
+    return {
+        "session_id": session_id,
+        "automation_status": "failed" if error else "sent",
+        "automation_error": error,
+    }
 
 
 @router.get(
