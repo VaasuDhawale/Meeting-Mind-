@@ -134,13 +134,14 @@ Maintained by [Pranav Dhawale](https://github.com/VaasuDhawale).
 
 The backend defaults to 500 MiB per media upload and 50 MiB per document.
 Set `MAX_VIDEO_SIZE_MB` and `MAX_DOCUMENT_SIZE_MB` in the environment or `.env` to change these limits.
-Raising them does not make the pipeline suitable for long recordings.
 
-Audio and video analysis require `ffprobe` on PATH. The server rejects media exceeding `MAX_MEDIA_DURATION_SECONDS` (default 7200 seconds). This guard does not establish reliable two-hour processing.
+Audio and video analysis require `ffprobe` on PATH. The server rejects media exceeding `MAX_MEDIA_DURATION_SECONDS` (default 7200 seconds). Longer recordings are not tested.
 Verify `ffprobe -version` before starting the backend.
 If duration cannot be determined, the API returns 422 instead of inventing a duration.
 
+On a PC with 16 CPU threads, the local engine needed 7 minutes for a small two-hour test video. A Full HD video takes a few minutes more.
+OpenAI and Gemini get the whole transcript with its times and the document text, up to 400,000 characters. Two hours of speech have about 120,000.
+Long recordings were only tested with simulated cloud services, not with the real ones.
 
-The analyze route runs in the request, not as a durable background job.
+The analyze route runs in the request, not as a durable background job. The dashboard waits for up to 60 minutes.
 Resumable uploads, quality modes and segment retry are not implemented.
-Some AI paths truncate input; comprehensive two-hour reports are not validated.

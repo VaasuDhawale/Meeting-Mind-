@@ -23,6 +23,15 @@ from app.services.provider_keys import select_api_key
 
 logger = structlog.get_logger()
 
+# Two hours of speech, the longest allowed meeting, stay well below this limit. Only a very long
+# document is cut, which keeps the cost of one request low.
+MAX_CLOUD_CHARACTERS = 400_000
+
+TIME_RULE = (
+    "Every transcript line starts with its time (MM:SS or HH:MM:SS). Copy that time exactly into "
+    "the timestamp fields. Never estimate a time. Use an empty string if the transcript has no times."
+)
+
 
 def format_seconds(seconds: float | int | str | None, base_offset: float = 0.0) -> str:
     """Format seconds into video-relative MM:SS or HH:MM:SS."""
@@ -51,8 +60,11 @@ def normalize_timestamp_val(val: Any, base_offset: float = 0.0) -> str:
     if val is None or val == "":
         return "00:00"
     s_val = str(val).strip().rstrip("s")
-    if re.match(r"^\d{1,2}:\d{2}(?::\d{2})?$", s_val):
-        return s_val
+    clock = re.match(r"^(?:(\d+):)?(\d+):(\d{2})$", s_val)
+    if clock:
+        # Cloud models can also count on after one hour, for example 75:30 for 01:15:30.
+        hours, minutes, seconds = (int(part or 0) for part in clock.groups())
+        return format_seconds(hours * 3600 + minutes * 60 + seconds)
     num_match = re.search(r"(\d+(?:\.\d+)?)", s_val)
     if num_match:
         try:
@@ -219,6 +231,20 @@ def parse_speakers_from_text(text: str, duration_seconds: float) -> list[dict[st
 def _capitalize_first(text: str) -> str:
     """Change the first letter only. str.capitalize() would also turn "PDF" into "pdf"."""
     return text[:1].upper() + text[1:]
+
+
+def rank_sentences(similarity: np.ndarray) -> np.ndarray:
+    """Score sentences with TextRank: a sentence counts more if many others resemble it."""
+    n = len(similarity)
+    damping = 0.85
+    # Each sentence shares its score among the similar sentences, but gives none to itself.
+    totals = similarity.sum(axis=1, keepdims=True)
+    shares = np.divide(similarity, totals, out=np.zeros_like(similarity), where=totals > 0)
+    np.fill_diagonal(shares, 0)
+    scores = np.ones(n) / n
+    for _ in range(25):
+        scores = (1 - damping) / n + damping * (scores @ shares)
+    return scores
 
 
 def run_local_ml_pipeline(
@@ -442,18 +468,7 @@ def run_local_ml_pipeline(
                 sent_matrix = vec.fit_transform(sentences)
                 sim_matrix = cosine_similarity(sent_matrix, sent_matrix)
 
-                n = len(sentences)
-                damping = 0.85
-                scores = np.ones(n) / n
-                for _ in range(25):
-                    prev_scores = np.copy(scores)
-                    for i in range(n):
-                        sum_val = 0.0
-                        for j in range(n):
-                            if i != j and np.sum(sim_matrix[j]) > 0:
-                                sum_val += (sim_matrix[j, i] / np.sum(sim_matrix[j])) * prev_scores[j]
-                        scores[i] = (1 - damping) / n + damping * sum_val
-
+                scores = rank_sentences(sim_matrix)
                 top_sent_indices = np.argsort(scores)[::-1][: min(5, len(sentences))]
                 top_sent_indices.sort()
                 summary_sentences = [sentences[i] for i in top_sent_indices]
@@ -737,21 +752,20 @@ async def run_openai_pipeline(
     combined_text: str,
     video_metadata: dict[str, Any],
     api_key: str,
-    transcript_segments: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Execute LLM synthesis with OpenAI matching SessionMind report layout."""
     prompt = f"""
 Analyze the following session content and produce a rich, factual intelligence report.
 Input transcript and notes:
 \"\"\"
-{combined_text[:14000]}
+{combined_text}
 \"\"\"
 
 Guidelines:
 1. First identify the session type (e.g. 'educational_video', 'lecture', 'presentation', or 'business_meeting').
 2. For educational videos, explain the actual conceptual topic, scientific facts, or narrative. Do NOT invent business action items or corporate decisions. Return empty lists [] for decisions and action_items unless real study tasks were given.
 3. For meetings, extract action items and decisions ONLY when supported by explicit evidence. Never invent assignees like 'Project Team' or deadlines like 'By Next Milestone'.
-4. Ensure all timestamps use video-relative 'MM:SS' format. Never output raw Unix epoch timestamps.
+4. {TIME_RULE}
 
 Produce JSON format with EXACTLY these keys:
 {{
@@ -818,7 +832,6 @@ async def run_gemini_pipeline(
     combined_text: str,
     video_metadata: dict[str, Any],
     api_key: str,
-    transcript_segments: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Execute LLM synthesis with Google Gemini API matching SessionMind report layout."""
     url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
@@ -838,16 +851,21 @@ async def run_gemini_pipeline(
         "topics (list of {topic, relevance, keywords, evidence}), "
         "sentiment ({overall, positive_score, neutral_score, negative_score}), "
         "speakers (list of {name, speaking_time, turns, percentage}). "
-        "All timestamps must be video-relative MM:SS. Return pure JSON only."
+        f"{TIME_RULE} Return pure JSON only."
     )
-    user_prompt = f"{system_instruction}\n\nSession Data:\n{combined_text[:14000]}\nVideo Stats: {json.dumps(video_metadata)}"
+    # Google recommends giving the instructions after a long text.
+    user_prompt = (
+        f"Session Data:\n{combined_text}\nVideo Stats: {json.dumps(video_metadata)}\n\n"
+        f"Based on the information above: {system_instruction}"
+    )
 
     payload = {
         "contents": [{"parts": [{"text": user_prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"},
     }
 
-    async with httpx.AsyncClient(timeout=45.0) as http_client:
+    # The report about a long meeting takes longer to write.
+    async with httpx.AsyncClient(timeout=180.0) as http_client:
         # The key goes in a header because URLs end up in logs and error messages.
         resp = await http_client.post(url, json=payload, headers={"x-goog-api-key": api_key})
         resp.raise_for_status()
@@ -880,6 +898,10 @@ def sanitize_llm_intelligence_result(res: dict[str, Any], session_type: str) -> 
         if isinstance(item, dict):
             item["owner"] = item["assignee"] = _first_identified(item.get("owner"), item.get("assignee"))
             item["deadline"] = item["due_date"] = _first_identified(item.get("deadline"), item.get("due_date"))
+
+    for item in res.get("decisions") or []:
+        if isinstance(item, dict) and item.get("timestamp"):
+            item["timestamp"] = normalize_timestamp_val(item["timestamp"])
 
     # Clean key discussion points
     clean_kdp = []
@@ -940,6 +962,15 @@ def sanitize_llm_intelligence_result(res: dict[str, Any], session_type: str) -> 
     return res
 
 
+def _combine_text(transcript: str, document: str) -> str:
+    sections = []
+    if transcript:
+        sections.append(f"TRANSCRIPT:\n{transcript}")
+    if document:
+        sections.append(f"SUPPORTING DOCUMENTATION:\n{document}")
+    return "\n\n".join(sections).strip()
+
+
 async def analyze_meeting_intelligence(
     transcript_text: str,
     document_text: str,
@@ -954,13 +985,15 @@ async def analyze_meeting_intelligence(
     Main entry point for AI/ML meeting intelligence.
     Combines multimodal streams and delegates to OpenAI, Gemini, or local ML.
     """
-    combined_sections = []
-    if transcript_text:
-        combined_sections.append(f"TRANSCRIPT:\n{transcript_text}")
-    if document_text:
-        combined_sections.append(f"SUPPORTING DOCUMENTATION:\n{document_text}")
+    combined_text = _combine_text(transcript_text, document_text)
 
-    combined_text = "\n\n".join(combined_sections).strip()
+    # The cloud models get one line for each segment, starting with its time.
+    timed_transcript = "\n".join(
+        f"{segment.get('timestamp') or format_seconds(segment.get('start'))} {segment['text']}"
+        for segment in transcript_segments or []
+    )
+    cloud_text = _combine_text(timed_transcript or transcript_text, document_text)
+    cloud_text = cloud_text[:MAX_CLOUD_CHARACTERS]
 
     openai_key = select_api_key("openai", preferred_provider, custom_api_key, settings.openai_api_key)
     google_key = select_api_key("gemini", preferred_provider, custom_api_key, settings.google_ai_api_key)
@@ -979,7 +1012,7 @@ async def analyze_meeting_intelligence(
     if openai_key:
         try:
             logger.info("Executing OpenAI Intelligence pipeline")
-            llm_res = await run_openai_pipeline(combined_text, video_metadata, openai_key, transcript_segments)
+            llm_res = await run_openai_pipeline(cloud_text, video_metadata, openai_key)
             llm_res = sanitize_llm_intelligence_result(llm_res, detected_st)
             local_aux = await asyncio.to_thread(run_local)
             llm_res["augmented_keyframes"] = local_aux.get("augmented_keyframes", [])
@@ -992,7 +1025,7 @@ async def analyze_meeting_intelligence(
     if google_key:
         try:
             logger.info("Executing Gemini Intelligence pipeline")
-            llm_res = await run_gemini_pipeline(combined_text, video_metadata, google_key, transcript_segments)
+            llm_res = await run_gemini_pipeline(cloud_text, video_metadata, google_key)
             llm_res = sanitize_llm_intelligence_result(llm_res, detected_st)
             local_aux = await asyncio.to_thread(run_local)
             llm_res["augmented_keyframes"] = local_aux.get("augmented_keyframes", [])

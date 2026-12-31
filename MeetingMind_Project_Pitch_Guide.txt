@@ -59,7 +59,8 @@ SECTION 1: COMPLETE TECHNOLOGY STACK
 --- MEDIA PROCESSING ---
   Video Decoding   : OpenCV-Python (cv2) -- scene/slide detection, keyframe extraction
   Audio Extraction : FFmpeg (ffmpeg -i input -ar 16000 -ac 1 -f wav output.wav)
-  Audio I/O        : scipy.io.wavfile (float32 WAV loading), SpeechRecognition
+  Audio I/O        : FFmpeg (audio samples in parts of up to 10 minutes),
+                     SpeechRecognition
   Video Metadata   : cv2.VideoCapture (fps, frame count, duration)
   File Type Check  : python-magic / python-magic-bin (MIME header validation)
   Document Parser  : PyPDF / pdfplumber (PDF), python-pptx (PPTX), plain text
@@ -118,7 +119,8 @@ LLM 1: OpenAI GPT-6 Luna
   SDK         : openai Python package (OpenAI())
   Cost        : $0.10 / 1M input tokens, $0.50 / 1M output tokens
                 (December 2026; not included in OpenAI's free tier)
-  Context     : Up to 14,000 characters of combined transcript + document text
+  Context     : The whole transcript with its times + document text, up to
+                400,000 characters (a two-hour meeting has about 120,000)
   Output      : JSON mode (response_format={"type": "json_object"})
   Temperature : Not set (this reasoning model does not accept it)
   Used for    : Full intelligence report (summary, key points, action items,
@@ -138,8 +140,9 @@ LLM 2: Google Gemini 3.5 Flash-Lite
   a) System role: Professional Video + Meeting Intelligence AI
   b) Session type classification instruction (educational vs. business)
   c) Strict rules: no hallucinated action items, no fabricated deadlines,
-     all timestamps must be video-relative MM:SS format
-  d) Combined text (transcript + document, max 14,000 chars)
+     all timestamps must be copied from the transcript lines
+  d) Combined text (whole transcript, one line per segment with its time,
+     + document); the instructions follow after the text
   e) A precise JSON schema the model MUST return
 
   JSON keys requested from the LLM:
@@ -320,7 +323,7 @@ Q14. How are timestamps handled? What about raw Unix epoch timestamps?
 -----------------------------------------------------------------------
 All report timestamps use video-relative MM:SS (or HH:MM:SS for >1 hr).
 normalize_timestamp_val() handles three types:
-  (a) 'MM:SS' strings -> passed through unchanged
+  (a) 'MM:SS' strings -> kept; from one hour on written as HH:MM:SS
   (b) Small floats (<100,000) -> treated as seconds-from-video-start
   (c) Large floats (>100,000) -> detected as Unix epoch; minimum epoch
       value used as offset; all timestamps converted to relative seconds.
@@ -340,7 +343,7 @@ Q16. What are the known limitations?
 2. Speaker diarization without AssemblyAI cannot distinguish by voice
 3. Local NLP is extractive -- cannot synthesize or rephrase concepts
 4. Action item regex may miss unusually phrased or non-English items
-5. 60-minute video locally: 8-15 minutes on mid-range CPU
+5. 60-minute video locally: 4-6 minutes on a PC with 16 CPU threads
 6. CJK/Arabic scripts need additional tokenization
 
 Q17. How is security handled?
@@ -400,8 +403,8 @@ Three significant challenges:
    deadlines. Fixed via JSON schema enforcement, strict prompt rules, and
    session-type classification (educational -> empty action_items).
 3. PyAV + Faster-Whisper incompatibility: PyAV version conflicts in
-   faster-whisper audio loading. Fixed by loading WAV as float32 NumPy
-   array via scipy and passing the array directly to model.transcribe().
+   faster-whisper audio loading. Fixed by reading the audio with FFmpeg into
+   a NumPy array and passing the array directly to model.transcribe().
 
 Q22. How does TF-IDF topic extraction work specifically?
 ---------------------------------------------------------
@@ -462,10 +465,11 @@ preparing their own video or API key.
 
 Q29. Approximate processing time?
 ------------------------------------
-Without API (local CPU only):
-  5-minute video  : ~30-60 seconds
-  30-minute video : ~3-7 minutes
-  60-minute video : ~8-15 minutes
+Without API (local CPU only, PC with 16 threads):
+  5-minute video  : ~20-40 seconds
+  30-minute video : ~2-3 minutes
+  60-minute video : ~4-6 minutes
+  2-hour video    : ~7-11 minutes (the longer time is for Full HD)
 With OpenAI GPT-Transcribe (estimate):
   5-minute video  : ~10-20 seconds
   60-minute video : ~90-180 seconds

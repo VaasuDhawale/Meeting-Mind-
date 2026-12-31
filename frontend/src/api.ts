@@ -42,7 +42,7 @@ export async function analyzeSession(formData: FormData, onUploadProgress?: (eve
     },
     onUploadProgress,
     signal,
-    timeout: 180000, // 3 minutes timeout for heavy multimodal media
+    timeout: 60 * 60 * 1000, // a long recording can take many minutes on this computer
   });
   return res.data;
 }

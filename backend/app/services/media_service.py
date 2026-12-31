@@ -138,12 +138,12 @@ def analyze_video_opencv(video_path: str, session_id: str) -> dict[str, Any]:
     curr_frame_idx = 0
     last_saved_time = -10.0
 
-    while True:
-        ret, frame = cap.read()
-        if not ret:
-            break
-
+    while cap.grab():
         if curr_frame_idx % step == 0:
+            # Convert only the sampled frames. All frames would take four times as long in Full HD.
+            ret, frame = cap.retrieve()
+            if not ret:
+                break
             timestamp = round(curr_frame_idx / fps, 2)
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             gray = cv2.resize(gray, (160, 90))

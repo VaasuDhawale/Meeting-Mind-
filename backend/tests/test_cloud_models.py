@@ -1,4 +1,4 @@
-"""Requests to OpenAI and Gemini follow the rules of the models in use."""
+"""What the cloud services receive, and how their answers are read."""
 
 import io
 import json
@@ -24,6 +24,15 @@ def use_openai(monkeypatch, transcribe=None, complete=None):
         chat=SimpleNamespace(completions=SimpleNamespace(create=complete)),
     )
     monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=lambda api_key: client))
+
+
+def use_http(monkeypatch, handler):
+    """Answer every httpx.AsyncClient request with `handler` instead of the network."""
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient",
+        lambda **options: client(transport=httpx.MockTransport(handler), **options),
+    )
 
 
 def use_speech(monkeypatch, *parts):
@@ -130,12 +139,135 @@ async def test_gemini_answer_can_have_several_parts(monkeypatch):
         requests.append(json.loads(request.content))
         return httpx.Response(200, json={"candidates": [{"content": {"parts": parts}}]})
 
-    client = httpx.AsyncClient
-    monkeypatch.setattr(
-        httpx, "AsyncClient",
-        lambda **options: client(transport=httpx.MockTransport(gemini), **options),
-    )
+    use_http(monkeypatch, gemini)
     result = await nlp_ai_service.run_gemini_pipeline("Priya will send it.", {}, "key")
 
     assert requests[0]["generationConfig"] == {"responseMimeType": "application/json"}
     assert result["action_items"] == REPORT["action_items"]
+
+
+@pytest.fixture
+def prompts(monkeypatch):
+    """Answer both models with the same report and record the text they receive."""
+    sent = []
+
+    def openai(**request):
+        sent.append(request["messages"][-1]["content"])
+        message = SimpleNamespace(content=json.dumps(REPORT))
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    def gemini(request):
+        sent.append(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+        content = {"parts": [{"text": json.dumps(REPORT)}]}
+        return httpx.Response(200, json={"candidates": [{"content": content}]})
+
+    use_openai(monkeypatch, complete=openai)
+    use_http(monkeypatch, gemini)
+    return sent
+
+
+async def analyze(provider, segments, document="", transcript=None):
+    return await nlp_ai_service.analyze_meeting_intelligence(
+        transcript_text=transcript or " ".join(segment["text"] for segment in segments),
+        document_text=document,
+        video_metadata={"duration_seconds": 7200},
+        custom_api_key="key",
+        preferred_provider=provider,
+        transcript_segments=segments,
+    )
+
+
+TWO_HOURS = [
+    {
+        "start": minute * 60.0,
+        "end": minute * 60 + 59.0,
+        "timestamp": f"{minute:02d}:00" if minute < 60 else f"01:{minute - 60:02d}:00",
+        "text": f"This is minute {minute}. " + "We talk about the next release. " * 28,
+    }
+    for minute in range(120)
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_cloud_models_get_the_whole_meeting_with_its_times(prompts, provider):
+    result = await analyze(provider, TWO_HOURS, document="AGENDA: review the budget")
+
+    assert "Local" not in result["ai_provider"]
+    [prompt] = prompts
+    for segment in TWO_HOURS:
+        assert f"\n{segment['timestamp']} {segment['text']}" in prompt
+    # Google recommends giving the instructions after a long text.
+    assert prompt.index("AGENDA: review the budget") < prompt.index("Return pure JSON only")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_only_a_huge_document_is_cut(prompts, provider):
+    await analyze(provider, TWO_HOURS, document="All about budgets. " * 100_000)
+
+    [prompt] = prompts
+    assert f"\n01:59:00 {TWO_HOURS[-1]['text']}" in prompt
+    assert "All about budgets." in prompt
+    assert len(prompt) < 410_000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_a_transcript_without_times_is_still_sent(prompts, provider):
+    await analyze(provider, [], transcript="Priya will send it.")
+    assert "Priya will send it." in prompts[0]
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ("00:42", "00:42"),
+    ("01:15:30", "01:15:30"),
+    ("75:30", "01:15:30"),
+    ("105:30", "01:45:30"),
+    ("5:07", "05:07"),
+])
+def test_times_above_one_hour_stay_correct(answer, expected):
+    report = {
+        "key_discussion_points": [{"point": "Budget", "timestamp": answer}],
+        "decisions": [{"decision": "Keep it", "timestamp": answer}],
+        "open_questions": [{"question": "Who pays?", "timestamp": answer}],
+        "risks_blockers": [{"risk": "Delay", "timestamp": answer}],
+        "important_moments": [{"start_timestamp": answer, "end_timestamp": answer}],
+    }
+    result = nlp_ai_service.sanitize_llm_intelligence_result(report, "business_meeting")
+
+    assert result["key_discussion_points"][0]["timestamp"] == expected
+    assert result["decisions"][0]["timestamp"] == expected
+    assert result["open_questions"][0]["timestamp"] == expected
+    assert result["risks_blockers"][0]["timestamp"] == expected
+    assert result["important_moments"][0]["start_timestamp"] == expected
+    assert result["important_moments"][0]["end_timestamp"] == expected
+
+
+@pytest.mark.asyncio
+async def test_assemblyai_can_take_minutes_for_a_long_recording(monkeypatch, recording):
+    waited = []
+    words = [{"text": "Hello team.", "start": 0, "end": 900}]
+
+    async def sleep(seconds):
+        waited.append(seconds)
+
+    def assemblyai(request):
+        if request.url.path == "/v2/upload":
+            return httpx.Response(200, json={"upload_url": "https://example.com/audio"})
+        if request.method == "POST":
+            return httpx.Response(200, json={"id": "1"})
+        if sum(waited) < 180:  # AssemblyAI names 133 seconds for a file of over three hours.
+            return httpx.Response(200, json={"status": "processing"})
+        done = {"status": "completed", "text": "Hello team.", "words": words}
+        return httpx.Response(200, json=done)
+
+    use_http(monkeypatch, assemblyai)
+    monkeypatch.setattr(transcription_service.asyncio, "sleep", sleep)
+    monkeypatch.setattr(
+        transcription_service, "_transcribe_locally", lambda path: pytest.fail("gave up too early")
+    )
+    result = await transcription_service.transcribe_audio(recording[0], "key", "assemblyai")
+
+    assert result["provider"] == "AssemblyAI"
+    assert result["text"] == "Hello team."

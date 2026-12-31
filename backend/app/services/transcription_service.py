@@ -9,6 +9,7 @@ import io
 import os
 import re
 import subprocess
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 import httpx
@@ -28,6 +29,9 @@ SAMPLE_RATE = 16000
 OPENAI_MODEL = "gpt-transcribe"
 OPENAI_PIECE_SECONDS = 15
 OPENAI_PARALLEL_REQUESTS = 8
+
+# Speech recognition needs about 4 GB of memory for one hour of audio in one part.
+LONGEST_PART_SECONDS = 600
 
 # Global model cache to avoid reloading weights repeatedly
 _faster_whisper_model = None
@@ -59,37 +63,6 @@ def format_seconds(seconds: float | int | str | None, base_offset: float = 0.0) 
         return "00:00"
 
 
-def load_audio_as_float32(audio_path: str) -> np.ndarray | None:
-    """
-    Read WAV audio into a float32 16kHz mono numpy array.
-    Passing a numpy array directly to faster-whisper avoids PyAV version incompatibilities (av.open metadata_errors).
-    """
-    try:
-        import scipy.io.wavfile as wavfile
-        samplerate, data = wavfile.read(audio_path)
-        if data.dtype == np.int16:
-            audio = data.astype(np.float32) / 32768.0
-        elif data.dtype == np.int32:
-            audio = data.astype(np.float32) / 2147483648.0
-        elif data.dtype == np.uint8:
-            audio = (data.astype(np.float32) - 128.0) / 128.0
-        else:
-            audio = data.astype(np.float32)
-
-        if audio.ndim > 1:
-            audio = audio.mean(axis=1)
-
-        if samplerate != 16000 and len(audio) > 0:
-            import scipy.signal
-            num_samples = int(len(audio) * 16000 / samplerate)
-            audio = scipy.signal.resample(audio, num_samples).astype(np.float32)
-
-        return audio
-    except Exception as exc:
-        logger.warning("Direct wavfile read failed, falling back to path", path=audio_path, error=str(exc))
-        return None
-
-
 def get_faster_whisper_model():
     """Lazy load faster-whisper model (preferring base for accuracy, falling back to tiny)."""
     global _faster_whisper_model
@@ -115,20 +88,35 @@ def _decode_audio(audio_path: str) -> np.ndarray:
     return np.frombuffer(subprocess.run(command, capture_output=True, check=True).stdout, np.int16)
 
 
+def _split_long_audio(audio: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:
+    """Yield parts of up to ten minutes as numbers from -1 to 1, each with its first sample."""
+    longest = LONGEST_PART_SECONDS * SAMPLE_RATE
+    minute, block = 60 * SAMPLE_RATE, SAMPLE_RATE // 2
+    start = 0
+    while len(audio) - start > longest:
+        # Cut in the quietest half second of the last minute, so that no word is split.
+        last_minute = audio[start + longest - minute:start + longest].astype(np.float32)
+        loudness = np.abs(last_minute).reshape(-1, block).mean(axis=1)
+        end = start + longest - minute + int(loudness.argmin()) * block + block // 2
+        yield start, audio[start:end].astype(np.float32) / 32768
+        start = end
+    yield start, audio[start:].astype(np.float32) / 32768
+
+
 def _find_speech(audio: np.ndarray) -> list[dict[str, int]]:
     """Group speech into pieces of up to 15 seconds, cut at pauses where possible."""
     from faster_whisper.vad import get_speech_timestamps
 
     pieces: list[dict[str, int]] = []
-    for speech in get_speech_timestamps(
-        audio.astype(np.float32) / 32768,
-        min_silence_duration_ms=500,
-        max_speech_duration_s=OPENAI_PIECE_SECONDS,
-    ):
-        if pieces and speech["end"] - pieces[-1]["start"] <= OPENAI_PIECE_SECONDS * SAMPLE_RATE:
-            pieces[-1]["end"] = speech["end"]
-        else:
-            pieces.append(speech)
+    for offset, part in _split_long_audio(audio):
+        for speech in get_speech_timestamps(
+            part, min_silence_duration_ms=500, max_speech_duration_s=OPENAI_PIECE_SECONDS
+        ):
+            start, end = offset + speech["start"], offset + speech["end"]
+            if pieces and end - pieces[-1]["start"] <= OPENAI_PIECE_SECONDS * SAMPLE_RATE:
+                pieces[-1]["end"] = end
+            else:
+                pieces.append({"start": start, "end": end})
     return pieces
 
 
@@ -183,36 +171,39 @@ def _transcribe_locally(audio_path: str) -> dict[str, Any]:
         model = get_faster_whisper_model()
         if model is not None:
             logger.info("Transcribing with Faster-Whisper local neural model", audio_path=audio_path)
-            # Use float32 numpy array to bypass PyAV version incompatibilities
-            audio_input = load_audio_as_float32(audio_path)
-            if audio_input is None:
-                audio_input = audio_path
-
-            segments_gen, info = model.transcribe(
-                audio_input,
-                beam_size=5,
-                vad_filter=True,
-                vad_parameters=dict(min_silence_duration_ms=400),
-                condition_on_previous_text=False,
-                temperature=[0.0, 0.2],
-            )
             segments = []
             text_parts = []
             last_text = ""
-            for seg in segments_gen:
-                clean_seg_text = seg.text.strip()
-                # Exclude hallucinated repetitive loops or empty single-char strings
-                if clean_seg_text and len(clean_seg_text) > 1 and clean_seg_text != last_text:
-                    st = float(seg.start)
-                    et = float(seg.end)
-                    segments.append({
-                        "start": round(st, 2),
-                        "end": round(et, 2),
-                        "timestamp": format_seconds(st),
-                        "text": clean_seg_text,
-                    })
-                    text_parts.append(clean_seg_text)
-                    last_text = clean_seg_text
+            language = None
+            for first_sample, part in _split_long_audio(_decode_audio(audio_path)):
+                part_start = first_sample / SAMPLE_RATE
+                # A numpy array bypasses PyAV version incompatibilities
+                segments_gen, info = model.transcribe(
+                    part,
+                    language=language,
+                    beam_size=5,
+                    vad_filter=True,
+                    vad_parameters=dict(min_silence_duration_ms=400),
+                    condition_on_previous_text=False,
+                    temperature=[0.0, 0.2],
+                )
+                for seg in segments_gen:
+                    # Whisper sometimes writes a broken character where a section starts.
+                    clean_seg_text = seg.text.replace("\ufffd", "").strip()
+                    # Exclude hallucinated repetitive loops or empty single-char strings
+                    if clean_seg_text and len(clean_seg_text) > 1 and clean_seg_text != last_text:
+                        st = part_start + float(seg.start)
+                        et = part_start + float(seg.end)
+                        segments.append({
+                            "start": round(st, 2),
+                            "end": round(et, 2),
+                            "timestamp": format_seconds(st),
+                            "text": clean_seg_text,
+                        })
+                        text_parts.append(clean_seg_text)
+                        last_text = clean_seg_text
+                if segments:
+                    language = info.language  # the first speech decides for the whole recording
 
             full_text = " ".join(text_parts).strip()
             if full_text:
@@ -224,13 +215,13 @@ def _transcribe_locally(audio_path: str) -> dict[str, Any]:
                     "Faster-Whisper transcription completed",
                     segments_count=len(segments),
                     words_count=word_count,
-                    language=info.language,
+                    language=language,
                 )
                 return {
                     "text": full_text,
                     "segments": segments,
                     "provider": "Faster-Whisper (Local Neural Model)",
-                    "language": info.language,
+                    "language": language,
                     "quality_note": quality_note,
                 }
     except Exception as exc:
@@ -337,7 +328,8 @@ async def transcribe_audio(
                         json={"audio_url": audio_url, "speaker_labels": True},
                     )
                     trans_id = trans_req.json().get("id")
-                    for _ in range(25):
+                    # Two hours of audio can take more than a minute, so wait for up to ten.
+                    for _ in range(300):
                         await asyncio.sleep(2)
                         status_resp = await http_client.get(
                             f"https://api.assemblyai.com/v2/transcript/{trans_id}",
