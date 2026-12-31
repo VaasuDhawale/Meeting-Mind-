@@ -404,7 +404,7 @@ export const UploadSection: React.FC<UploadSectionProps> = ({
                 onChange={() => setProvider('openai')}
                 className="hidden"
               />
-              <p className="font-semibold text-white">OpenAI GPT-4o-mini</p>
+              <p className="font-semibold text-white">OpenAI GPT-6 Luna</p>
               <p className="text-[10px] text-slate-400 mt-0.5">Cloud generative intelligence synthesis</p>
             </label>
           </div>

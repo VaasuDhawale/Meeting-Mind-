@@ -800,18 +800,17 @@ Only include verified items supported by the input text. Return pure JSON only.
         from openai import OpenAI
         client = OpenAI(api_key=api_key)
         response = client.chat.completions.create(
-            model="gpt-4o-mini",
+            model="gpt-6-luna",
             messages=[
                 {"role": "system", "content": "You are a professional Video & Meeting Intelligence AI specializing in structured, factual intelligence reports."},
                 {"role": "user", "content": prompt},
             ],
             response_format={"type": "json_object"},
-            temperature=0.2,
         )
         return response.choices[0].message.content or "{}"
 
     result = json.loads(await asyncio.to_thread(request_report))
-    result["ai_provider"] = "OpenAI GPT-4o-mini"
+    result["ai_provider"] = "OpenAI GPT-6 Luna"
     return result
 
 
@@ -822,7 +821,7 @@ async def run_gemini_pipeline(
     transcript_segments: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Execute LLM synthesis with Google Gemini API matching SessionMind report layout."""
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
     system_instruction = (
         "You are an AI video and meeting intelligence analyst. Produce JSON output with keys: "
         "session_type ('educational_video' or 'business_meeting'), "
@@ -845,17 +844,18 @@ async def run_gemini_pipeline(
 
     payload = {
         "contents": [{"parts": [{"text": user_prompt}]}],
-        "generationConfig": {"response_mime_type": "application/json", "temperature": 0.2},
+        "generationConfig": {"responseMimeType": "application/json"},
     }
 
     async with httpx.AsyncClient(timeout=45.0) as http_client:
         # The key goes in a header because URLs end up in logs and error messages.
         resp = await http_client.post(url, json=payload, headers={"x-goog-api-key": api_key})
         resp.raise_for_status()
-        data = resp.json()
-        candidate = data["candidates"][0]["content"]["parts"][0]["text"]
-        result = json.loads(candidate)
-        result["ai_provider"] = "Google Gemini 1.5 Flash"
+        # One answer can be spread over several parts, and some parts can hold the reasoning.
+        parts = resp.json()["candidates"][0]["content"]["parts"]
+        answer = "".join(part.get("text", "") for part in parts if not part.get("thought"))
+        result = json.loads(answer)
+        result["ai_provider"] = "Google Gemini 3.5 Flash-Lite"
         return result
 
 

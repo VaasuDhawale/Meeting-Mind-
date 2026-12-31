@@ -86,15 +86,20 @@ async def test_openai_calls_leave_the_event_loop(monkeypatch):
         content = json.dumps({"summary": "Short sync.", "action_items": [{"task": "Send it", "owner": "Priya"}]})
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
+    def find_speech(audio):
+        threads.append(threading.get_ident())
+        return [{"start": 0, "end": len(audio)}]
+
     def transcribe(**request):
         threads.append(threading.get_ident())
-        return SimpleNamespace(text="Hello team.", language="en", segments=[])
+        return SimpleNamespace(text="Hello team.", languages=[])
 
     client = SimpleNamespace(
         chat=SimpleNamespace(completions=SimpleNamespace(create=complete)),
         audio=SimpleNamespace(transcriptions=SimpleNamespace(create=transcribe)),
     )
     monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=lambda api_key: client))
+    monkeypatch.setattr(transcription_service, "_find_speech", find_speech)
 
     recording = str(DEMO_DATA / "faculty_demo_meeting.mp4")
     speech = await transcription_service.transcribe_audio(recording, "user-key", "openai")
@@ -104,7 +109,7 @@ async def test_openai_calls_leave_the_event_loop(monkeypatch):
     assert speech["provider"].startswith("OpenAI")
     assert report["ai_provider"].startswith("OpenAI")
     assert report["action_items"][0]["assignee"] == "Priya"
-    assert len(threads) == 2
+    assert len(threads) == 3
     assert threading.get_ident() not in threads
 
 

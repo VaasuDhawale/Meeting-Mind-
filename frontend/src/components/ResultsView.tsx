@@ -1489,7 +1489,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({ session, onNewAnalysis
             <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
               <h3 className="font-bold text-emerald-400">2. Speech-to-Text Transcription</h3>
               <p className="text-slate-300">
-                Supports OpenAI Whisper-1, AssemblyAI, and offline `SpeechRecognition` acoustic models with automatic fallback.
+                Supports OpenAI GPT-Transcribe, AssemblyAI, and offline `SpeechRecognition` acoustic models with automatic fallback.
               </p>
             </div>
             <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">

@@ -888,8 +888,8 @@ export const StorytellingLanding: React.FC<StorytellingLandingProps> = ({
                 >
                   <option value="auto">Auto (Local ML Engine Fallback)</option>
                   <option value="local_ml">Local ML Engine (100% Offline)</option>
-                  <option value="openai">OpenAI (Whisper + GPT-4o)</option>
-                  <option value="gemini">Google Gemini 1.5 Flash</option>
+                  <option value="openai">OpenAI (GPT-Transcribe + GPT-6 Luna)</option>
+                  <option value="gemini">Google Gemini 3.5 Flash-Lite</option>
                 </select>
               </div>
 

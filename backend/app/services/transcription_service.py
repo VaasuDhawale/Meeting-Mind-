@@ -1,12 +1,15 @@
 """
 Transcription Service: Multi-provider speech-to-text with Faster-Whisper (Local Neural Model),
-OpenAI Whisper, AssemblyAI, and SpeechRecognition fallback.
+OpenAI, AssemblyAI, and SpeechRecognition fallback.
 Extracts full text and timestamped segments for rich evidence citation and screenshot alignment.
 """
 
 import asyncio
+import io
 import os
 import re
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 import httpx
 import numpy as np
@@ -17,6 +20,14 @@ from app.services.file_stream import stream_file_chunks
 from app.services.provider_keys import select_api_key
 
 logger = structlog.get_logger()
+
+SAMPLE_RATE = 16000
+
+# This model returns no timestamps. Speech is sent in short pieces instead, and each piece
+# keeps its own start time. This also stays below the 25 MB limit for one file.
+OPENAI_MODEL = "gpt-transcribe"
+OPENAI_PIECE_SECONDS = 15
+OPENAI_PARALLEL_REQUESTS = 8
 
 # Global model cache to avoid reloading weights repeatedly
 _faster_whisper_model = None
@@ -97,38 +108,69 @@ def get_faster_whisper_model():
     return _faster_whisper_model
 
 
-def _transcribe_with_openai(audio_path: str, api_key: str) -> dict[str, Any] | None:
-    """Call the OpenAI Whisper API. This blocks, so run it in a worker thread."""
-    from openai import OpenAI
-    client = OpenAI(api_key=api_key)
-    with open(audio_path, "rb") as audio_file:
-        transcript_resp = client.audio.transcriptions.create(
-            model="whisper-1",
-            file=audio_file,
-            response_format="verbose_json",
-        )
-    full_text = getattr(transcript_resp, "text", "")
-    detected_lang = getattr(transcript_resp, "language", "en")
-    segments = []
-    if hasattr(transcript_resp, "segments") and transcript_resp.segments:
-        for seg in transcript_resp.segments:
-            st = float(getattr(seg, "start", 0.0))
-            et = float(getattr(seg, "end", 0.0))
-            txt = getattr(seg, "text", "").strip()
-            if txt:
-                segments.append({
-                    "start": round(st, 2),
-                    "end": round(et, 2),
-                    "timestamp": format_seconds(st),
-                    "text": txt,
-                })
+def _decode_audio(audio_path: str) -> np.ndarray:
+    """Read a recording of any supported format as 16-bit mono samples."""
+    command = ["ffmpeg", "-nostdin", "-v", "error", "-i", audio_path]
+    command += ["-f", "s16le", "-ac", "1", "-ar", str(SAMPLE_RATE), "-"]
+    return np.frombuffer(subprocess.run(command, capture_output=True, check=True).stdout, np.int16)
 
-    if full_text:
+
+def _find_speech(audio: np.ndarray) -> list[dict[str, int]]:
+    """Group speech into pieces of up to 15 seconds, cut at pauses where possible."""
+    from faster_whisper.vad import get_speech_timestamps
+
+    pieces: list[dict[str, int]] = []
+    for speech in get_speech_timestamps(
+        audio.astype(np.float32) / 32768,
+        min_silence_duration_ms=500,
+        max_speech_duration_s=OPENAI_PIECE_SECONDS,
+    ):
+        if pieces and speech["end"] - pieces[-1]["start"] <= OPENAI_PIECE_SECONDS * SAMPLE_RATE:
+            pieces[-1]["end"] = speech["end"]
+        else:
+            pieces.append(speech)
+    return pieces
+
+
+def _transcribe_with_openai(audio_path: str, api_key: str) -> dict[str, Any] | None:
+    """Call the OpenAI transcription API. This blocks, so run it in a worker thread."""
+    from openai import OpenAI
+    from scipy.io import wavfile
+
+    client = OpenAI(api_key=api_key)
+    audio = _decode_audio(audio_path)
+    pieces = _find_speech(audio)
+
+    def transcribe(piece: dict[str, int]) -> Any:
+        wav = io.BytesIO()
+        wavfile.write(wav, SAMPLE_RATE, audio[piece["start"]:piece["end"]])
+        return client.audio.transcriptions.create(
+            model=OPENAI_MODEL, file=("speech.wav", wav.getvalue())
+        )
+
+    # The answers keep the order of the pieces. After an error, waiting pieces are not sent.
+    with ThreadPoolExecutor(max_workers=OPENAI_PARALLEL_REQUESTS) as pool:
+        answers = list(pool.map(transcribe, pieces))
+
+    segments = []
+    for piece, answer in zip(pieces, answers, strict=True):
+        text = answer.text.strip()
+        if text:
+            start = piece["start"] / SAMPLE_RATE
+            segments.append({
+                "start": round(start, 2),
+                "end": round(piece["end"] / SAMPLE_RATE, 2),
+                "timestamp": format_seconds(start),
+                "text": text,
+            })
+
+    if segments:
+        languages = [language.code for answer in answers for language in answer.languages or []]
         return {
-            "text": full_text.strip(),
+            "text": " ".join(segment["text"] for segment in segments),
             "segments": segments,
-            "provider": "OpenAI Whisper (whisper-1)",
-            "language": detected_lang,
+            "provider": f"OpenAI ({OPENAI_MODEL})",
+            "language": languages[0] if languages else "en",
             "quality_note": None,
         }
     return None
@@ -265,15 +307,15 @@ async def transcribe_audio(
     openai_key = select_api_key("openai", preferred_provider, custom_api_key, settings.openai_api_key)
     assemblyai_key = select_api_key("assemblyai", preferred_provider, custom_api_key, settings.assemblyai_api_key)
 
-    # 1. OpenAI Whisper API
+    # 1. OpenAI API
     if openai_key:
         try:
-            logger.info("Transcribing audio using OpenAI Whisper API")
+            logger.info("Transcribing audio using OpenAI", model=OPENAI_MODEL)
             result = await asyncio.to_thread(_transcribe_with_openai, audio_path, openai_key)
             if result:
                 return result
         except Exception as exc:
-            logger.warning("OpenAI Whisper transcription failed, falling back", error=str(exc))
+            logger.warning("OpenAI transcription failed, falling back", error=str(exc))
 
     # 2. AssemblyAI API
     if assemblyai_key:

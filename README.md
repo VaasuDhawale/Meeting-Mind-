@@ -62,7 +62,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-To use OpenAI, install `".[dev,openai]"` instead. The first local transcription may download model weights. If you set up this environment with an earlier version of these steps, run `pip uninstall opencv-python` first, because it clashes with the headless build listed in [the package manifest](backend/pyproject.toml).
+To use OpenAI, install `".[dev,openai]"` instead. Your OpenAI account also needs credit, because its free tier does not include the models used here. The first local transcription may download model weights. If you set up this environment with an earlier version of these steps, run `pip uninstall opencv-python` first, because it clashes with the headless build listed in [the package manifest](backend/pyproject.toml).
 
 Check [API health](http://127.0.0.1:8000/api/v1/health). In development, [Swagger UI](http://127.0.0.1:8000/docs) lists the available requests.
 
