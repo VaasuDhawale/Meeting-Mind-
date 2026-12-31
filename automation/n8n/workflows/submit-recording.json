@@ -22,7 +22,7 @@
       "parameters": {
         "authentication": "none",
         "formTitle": "Submit a meeting recording",
-        "formDescription": "Up to 500 MB and 2 hours. The reviewer gets the draft minutes by email.\n\nlocal_ml keeps the recording on this computer, but only finds tasks and decisions if the agenda has a line like \"Attendees: Priya Sharma, David Chen\". The other modes can send the recording to a cloud service.",
+        "formDescription": "Up to 500 MB and 2 hours. The reviewer gets the draft minutes by email.\n\nlocal_ml keeps the recording on this computer. It finds decisions and tasks that are said clearly, such as \"Priya will fix the login page by Friday\", but none in lectures and tutorials. A clear title like \"Weekly sync\" helps to tell them apart. An agenda with a line like \"Attendees: Priya Sharma, David Chen\" adds full names. The other modes can send the recording to a cloud service.",
         "formFields": {
           "values": [
             {

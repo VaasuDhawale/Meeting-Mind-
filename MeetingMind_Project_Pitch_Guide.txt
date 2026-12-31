@@ -98,6 +98,16 @@ SECTION 1: COMPLETE TECHNOLOGY STACK
   Plain Text       : UTF-8 .txt export
   JSON             : Structured schema export (FastAPI JSON response)
 
+--- EMAIL DELIVERY OF PDF REPORTS (optional, off by default) ---
+  Workflow Tool    : n8n 3.7.6, self-hosted (docker-compose.n8n.yml)
+  Trigger          : After each analysis, the backend calls an n8n webhook
+  Approval         : A reviewer gets the draft minutes by email and approves or
+                     declines them within 48 hours
+  Delivery         : Only after the approval do the participants get an email
+                     with the PDF report
+  Submission Form  : A web form to upload a recording without the dashboard
+  Test Inbox       : Mailpit (shows the emails locally instead of sending them)
+
 --- CONTAINERIZATION & DEVOPS ---
   Docker           : Dockerfile for backend; docker-compose.yml for full stack
   CI-Ready         : pyproject.toml with ruff (linting), mypy (type checking)
@@ -221,6 +231,8 @@ Stage 3 -- NLP Intelligence: Combined transcript + document text processed
 by GPT-6 Luna, Gemini 3.5 Flash-Lite, or local TF-IDF + TextRank + regex rules.
 Stage 4 -- Report Compilation: ReportLab and python-docx produce PDF, DOCX,
 Markdown, and JSON outputs.
+Stage 5 -- Email Delivery (optional): n8n emails the draft minutes to a reviewer.
+Once the reviewer approves them, the participants get the PDF report by email.
 
 Q3. Which LLMs are used? Why those specific models?
 ------------------------------------------------------
@@ -367,6 +379,8 @@ Q18. What makes MeetingMind different from Otter.ai or Fireflies.ai?
 5. Open architecture -- plug in own API keys; no vendor lock-in
 6. Educational video intelligence -- correctly handles non-meeting content
 7. No subscription required -- runs locally, zero recurring cost
+8. Email delivery with approval -- no participant gets a PDF report that nobody
+   has checked (optional, with self-hosted n8n)
 
 Q19. What future improvements would you add?
 ----------------------------------------------
@@ -376,7 +390,7 @@ Q19. What future improvements would you add?
 4. Browser extension / Zoom plugin for live meeting capture
 5. Multi-language NLP pipeline (Hindi, French, German)
 6. Collaborative annotations in-browser
-7. Email/Slack delivery of PDF reports post-processing
+7. Slack delivery of PDF reports post-processing
 8. Automatic follow-up email drafts from extracted action items
 
 Q20. How did you test the system?
@@ -427,11 +441,20 @@ verify every AI claim against source material. If no evidence, item omitted.
 Q24. How does session type classification work?
 -------------------------------------------------
 detect_session_type() classifies into 'educational_video', 'business_meeting',
-or 'informational_video'. Checks educational keywords (organ, biology, lecture,
-tutorial, documentary, etc.) in title + transcript. Checks if supporting document
-contains meeting terms (agenda, attendees, action items, sprint sync).
-If speakers appear in 'Name: dialogue' format (>=3 turns), defaults to
-'business_meeting'. Educational videos never get fabricated action_items.
+or 'informational_video'. Only a 'business_meeting' gets action_items and
+decisions. It checks in this order:
+1. Supporting document: meeting terms (agenda, attendees, action items, sprint
+   sync) prove a meeting. A meeting does not need such a document, though.
+2. Title: 'Weekly Sync' is a meeting; 'Biology Lecture' or 'How to ...' is not.
+3. Title + transcript: clues get points, and a meeting needs more than a lesson.
+   Meeting: a person with a task ('Priya will fix the login page by Friday'),
+   'we decided', 'our next meeting'.
+   Lesson: educational keywords as whole words (organ, biology, lecture, etc.;
+   'organize' does not count), 'in this video', 'welcome to this course'.
+4. If no educational keyword appears but speakers do in 'Name: dialogue' format
+   (>=3 turns), it is a 'business_meeting'.
+Limit: a short lesson with example sentences like 'Anna will call her mother
+tomorrow' can still pass as a meeting. A clear title prevents that.
 
 Q25. What is the Visual Activity Index?
 -----------------------------------------
