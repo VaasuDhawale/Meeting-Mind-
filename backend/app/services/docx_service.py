@@ -18,7 +18,7 @@ from docx.shared import Inches, Pt, RGBColor
 import structlog
 
 from app.config import settings
-from app.services.report_engine import build_dynamic_report
+from app.services.report_engine import build_dynamic_report, describe_session
 
 logger = structlog.get_logger()
 
@@ -165,18 +165,6 @@ def _format_timestamp(seconds: float | int | None) -> str:
         return str(seconds)
 
 
-def _determine_session_type(title: str, summary: str, topics: list) -> str:
-    """Intelligently determine whether the video is an educational lecture, technical walkthrough, or meeting."""
-    combined = (title + " " + summary + " " + " ".join(str(t) for t in topics)).lower()
-    if any(k in combined for k in ["lecture", "student", "class", "course", "syllabus", "professor", "chapter", "tutorial", "learn"]):
-        return "Lecture / Educational Session"
-    if any(k in combined for k in ["demo", "architecture", "code", "implementation", "deployment", "walkthrough", "api"]):
-        return "Technical Walkthrough & Architecture Review"
-    if any(k in combined for k in ["interview", "candidate", "q&a", "question"]):
-        return "Interview / Q&A Session"
-    return "Executive Meeting & Strategic Discussion"
-
-
 def _find_keyframe_image(url_or_name: str, session_id: str) -> str | None:
     """Locate keyframe image file on disk using multiple search paths."""
     base_name = os.path.basename(url_or_name)
@@ -216,7 +204,7 @@ def generate_meeting_docx_report(
     dur_str = _format_timestamp(dur)
     session_title = report["title"] or "Meeting Intelligence Executive Report"
     created_at_str = report["created_at"] or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    session_type = _determine_session_type(session_title, report["summary"], report["topics"])
+    session_type, session_label = describe_session(report)
 
     # 2. Initialize Document
     doc = docx.Document()
@@ -275,7 +263,7 @@ def generate_meeting_docx_report(
     p_subtitle = doc.add_paragraph()
     p_subtitle.paragraph_format.space_before = Pt(0)
     p_subtitle.paragraph_format.space_after = Pt(12)
-    run_sub = p_subtitle.add_run(f"Executive Report • {session_type}")
+    run_sub = p_subtitle.add_run(f"Executive Report • {session_label}")
     run_sub.font.name = "Arial"
     run_sub.font.size = Pt(10.5)
     run_sub.font.color.rgb = COLOR_SLATE_RGB
@@ -383,7 +371,10 @@ def generate_meeting_docx_report(
     # ==========================================
     # SECTION C: SESSION / VIDEO OVERVIEW
     # ==========================================
-    overview_title = "Lecture & Subject Overview" if "Lecture" in session_type else "Meeting & Session Overview"
+    overview_title = {
+        "business_meeting": "Meeting & Session Overview",
+        "educational_video": "Lecture & Subject Overview",
+    }.get(session_type, "Session Overview")
     _add_section_heading(doc, f"2. {overview_title}")
     overview_text = (
         f"This session was recorded as '{report['source_filename'] or 'Session Media'}' with an active duration of "

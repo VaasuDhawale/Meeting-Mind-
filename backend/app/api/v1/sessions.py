@@ -159,6 +159,7 @@ async def analyze_session(
         video_meta["keyframes"] = augmented_kf
     video_meta["transcript_segments"] = transcript_segments
     video_meta["transcript_lines"] = ai_results.get("transcript_lines", [])
+    video_meta["session_type"] = ai_results.get("session_type")
     video_meta["meeting_overview"] = ai_results.get("meeting_overview")
     video_meta["key_discussion_points"] = ai_results.get("key_discussion_points", [])
     video_meta["open_questions"] = ai_results.get("open_questions", [])
@@ -278,6 +279,7 @@ async def run_faculty_demo(
         video_meta["keyframes"] = augmented_kf
     video_meta["transcript_segments"] = trans_segments
     video_meta["transcript_lines"] = ai_results.get("transcript_lines", [])
+    video_meta["session_type"] = ai_results.get("session_type")
     video_meta["meeting_overview"] = ai_results.get("meeting_overview")
     video_meta["key_discussion_points"] = ai_results.get("key_discussion_points", [])
     video_meta["open_questions"] = ai_results.get("open_questions", [])

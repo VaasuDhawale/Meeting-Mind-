@@ -3,8 +3,11 @@ Dynamic Report Engine & Multi-Format Export Test Suite.
 Tests dynamic section selection (A through G), PDF validity, JSON and Markdown consistency.
 """
 
+import io
 import os
 import re
+
+import pdfplumber
 import pytest
 from httpx import AsyncClient, ASGITransport
 from app.main import app
@@ -223,6 +226,8 @@ async def test_end_to_end_demo_exports():
         assert pdf_resp.headers["content-type"] == "application/pdf"
         assert pdf_resp.content.startswith(b"%PDF")
         assert len(pdf_resp.content) > 3000  # Valid non-trivial PDF
+        with pdfplumber.open(io.BytesIO(pdf_resp.content)) as pdf:
+            assert "Type: Business Meeting" in pdf.pages[0].extract_text().split("\n")
 
 
 def test_educational_session_extraction():

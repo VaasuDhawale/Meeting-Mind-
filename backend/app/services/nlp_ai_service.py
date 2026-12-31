@@ -311,12 +311,13 @@ def detect_session_type(
 
     if meeting > lesson:
         return "business_meeting"
-    if educational_words:
+    # In more than about two minutes of speech, a single educational word can be chance
+    if educational_words > 1 or (educational_words and len(text.split()) <= 300):
         return "educational_video"
 
     # Default based on speakers or participants
     speaker_turns = re.findall(r"^[A-Z][a-zA-Z\s\.\-]{2,30}:", combined_text, re.MULTILINE)
-    if len(speaker_turns) >= 3:
+    if not educational_words and len(speaker_turns) >= 3:
         return "business_meeting"
 
     return "informational_video"
@@ -999,10 +1000,19 @@ def _first_identified(*values: Any) -> Any:
     return "None identified"
 
 
+def _read_session_type(answer: Any, local_type: str) -> str:
+    """Models also answer "lecture" or "Business Meeting". The local type fills a missing answer."""
+    answer = str(answer or local_type).lower()
+    is_lesson = any(word in answer for word in ("educational", "lecture", "tutorial", "lesson"))
+    is_meeting = "meeting" in answer
+    if is_lesson == is_meeting:
+        return "informational_video"  # for example "presentation"
+    return "educational_video" if is_lesson else "business_meeting"
+
+
 def sanitize_llm_intelligence_result(res: dict[str, Any], session_type: str) -> dict[str, Any]:
     """Ensure LLM result conforms strictly to session constraints and timestamp format."""
-    st = res.get("session_type") or session_type
-    res["session_type"] = st
+    st = res["session_type"] = _read_session_type(res.get("session_type"), session_type)
     if st == "educational_video":
         res["action_items"] = []
         res["decisions"] = []

@@ -7,6 +7,8 @@ Sections are ONLY included if supported by actual data.
 from typing import Any
 import re
 
+from app.services.nlp_ai_service import detect_session_type
+
 
 def build_dynamic_report(session_data: dict[str, Any]) -> dict[str, Any]:
     """
@@ -102,6 +104,7 @@ def build_dynamic_report(session_data: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "title": session_data.get("title") or "Executive Meeting Intelligence Report",
+        "session_type": session_data.get("session_type"),
         "session_id": session_data.get("id"),
         "created_at": session_data.get("created_at"),
         "duration_seconds": session_data.get("duration_seconds", 0.0),
@@ -147,6 +150,22 @@ def build_dynamic_report(session_data: dict[str, Any]) -> dict[str, Any]:
         "transcript": transcript,
         "transcript_segments": transcript_segments,
     }
+
+
+def describe_session(report: dict[str, Any]) -> tuple[str, str]:
+    """Return the type that the analysis found and what the PDF and Word reports call it."""
+    title = report["title"]
+    # Meetings saved before the type was stored are classified again
+    session_type = report["session_type"] or detect_session_type(title, report["transcript"], {})
+    if session_type == "business_meeting":
+        return session_type, "Business Meeting"
+    if session_type == "educational_video":
+        return session_type, "Lecture / Educational Session"
+    if re.search(r"\b(?:interview|q&a)\b", title, re.IGNORECASE):
+        return session_type, "Interview / Q&A Session"
+    if re.search(r"\b(?:walkthrough|demo)\b", title, re.IGNORECASE):
+        return session_type, "Technical Walkthrough"
+    return session_type, "Informational Session"
 
 
 def generate_json_export(session_data: dict[str, Any]) -> dict[str, Any]:

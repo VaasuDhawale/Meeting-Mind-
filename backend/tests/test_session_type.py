@@ -98,6 +98,18 @@ def test_whole_keywords_still_make_a_lesson(text):
     assert detect_session_type(UNKNOWN, text, {}) == "educational_video"
 
 
+def test_one_keyword_in_a_long_text_can_be_chance():
+    talk = " ".join(f"Then we walked to house number {n}." for n in range(60))
+    for text, session_type in (
+        ("A student waved at us.", "educational_video"),
+        (f"{talk} A student waved at us.", "informational_video"),
+        (f"{talk} A student waved at us after the exam.", "educational_video"),
+        # Speaker labels alone do not turn such a text into a meeting
+        (f"Anna: {talk}\nBen: Really?\nMaya: A student waved at us.", "informational_video"),
+    ):
+        assert detect_session_type(UNKNOWN, text, {}) == session_type
+
+
 @pytest.mark.parametrize("title", [
     "Biology Lecture", "Lecture 5 Operating Systems", "Python Tutorial 3", "English Lesson",
     "How to Run a Team Meeting", "Scrum Explained in 5 Minutes", "Introduction to Sprint Planning",

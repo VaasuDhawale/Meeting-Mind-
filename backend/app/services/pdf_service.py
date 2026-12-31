@@ -29,7 +29,7 @@ from reportlab.platypus import (
 from reportlab.pdfgen import canvas
 
 from app.config import settings
-from app.services.report_engine import build_dynamic_report
+from app.services.report_engine import build_dynamic_report, describe_session
 
 logger = structlog.get_logger()
 
@@ -310,11 +310,10 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
         story.append(CondPageBreak(room))
         story.append(Paragraph(text, section_heading_style))
 
-    # Detect if session is educational
     title_text = report["title"] or "Executive Intelligence Sync"
-    is_educational = any(k in title_text.lower() for k in ["organ", "organismo", "biology", "science", "physics", "lecture", "tutorial", "chapter", "animated", "disciplined people", "learning"])
-    tag_label = "Category: Educational / Physiology" if "organ" in title_text.lower() else ("Project: learning" if is_educational else "Type: Business Meeting")
-    overview_heading = "Session Overview" if is_educational else "Meeting Overview"
+    session_type, session_label = describe_session(report)
+    is_meeting = session_type == "business_meeting"
+    overview_heading = "Meeting Overview" if is_meeting else "Session Overview"
 
     # =========================================================================
     # PAGE 1: Header, Executive Summary, Overview, Discussion Points, Decisions,
@@ -322,7 +321,7 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
     # =========================================================================
     story.append(Paragraph("SessionMind — AI Meeting Report", header_brand_style))
     story.append(Paragraph(safe_text(title_text), session_title_style))
-    story.append(Paragraph(safe_text(tag_label), project_tag_style))
+    story.append(Paragraph(safe_text(f"Type: {session_label}"), project_tag_style))
 
     # Executive Summary (Concise 1-2 clean paragraphs)
     story.append(Paragraph("Executive Summary", section_heading_style))
@@ -399,7 +398,7 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
             ])
         )
         story.append(act_table)
-    elif not is_educational and report.get("session_type") == "business_meeting":
+    elif report["session_type"] == "business_meeting":
         add_heading("Action Items")
         act_rows = [
             [
@@ -470,7 +469,7 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
 
     # Changes From Previous Meeting (only if active changes recorded)
     changes = report.get("changes_from_previous")
-    if changes and str(changes).strip() and str(changes).strip() != "None recorded." and not is_educational:
+    if changes and str(changes).strip() and str(changes).strip() != "None recorded." and is_meeting:
         add_heading("Changes From Previous Meeting")
         story.append(Paragraph(safe_text(changes), body_style))
         story.append(Spacer(1, 3))
@@ -507,7 +506,7 @@ def generate_meeting_pdf_report(session_data: dict[str, Any], session_id: str) -
 
     # Screenshot 1 goes on Page 2 directly under Meeting Screenshots heading
     if valid_keyframes:
-        screenshots_heading = "Video Screenshots" if is_educational else "Meeting Screenshots"
+        screenshots_heading = "Meeting Screenshots" if is_meeting else "Video Screenshots"
         add_heading(screenshots_heading, room=290)  # the screenshot follows on the same page
         story.append(Spacer(1, 3))
 

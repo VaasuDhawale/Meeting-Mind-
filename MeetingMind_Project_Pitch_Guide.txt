@@ -451,8 +451,11 @@ decisions. It checks in this order:
    'we decided', 'our next meeting'.
    Lesson: educational keywords as whole words (organ, biology, lecture, etc.;
    'organize' does not count), 'in this video', 'welcome to this course'.
+   In a text of more than 300 words, one keyword alone can be chance.
 4. If no educational keyword appears but speakers do in 'Name: dialogue' format
    (>=3 turns), it is a 'business_meeting'.
+The PDF and Word reports print the result below the title: 'Business Meeting',
+'Lecture / Educational Session' or 'Informational Session'.
 Limit: a short lesson with example sentences like 'Anna will call her mother
 tomorrow' can still pass as a meeting. A clear title prevents that.
 

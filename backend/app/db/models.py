@@ -98,6 +98,7 @@ class MeetingSession(Base):
             "has_docx": bool(self.docx_path),
             "automation_status": self.automation_status,
             "automation_error": self.automation_error,
+            "session_type": (self.video_analysis or {}).get("session_type"),
             "meeting_overview": (self.video_analysis or {}).get("meeting_overview"),
             "key_discussion_points": (self.video_analysis or {}).get("key_discussion_points", []),
             "open_questions": (self.video_analysis or {}).get("open_questions", []),

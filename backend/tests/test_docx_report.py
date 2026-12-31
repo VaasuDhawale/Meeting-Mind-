@@ -169,6 +169,10 @@ async def test_docx_download_endpoint_returns_binary():
         with zipfile.ZipFile(docx_bytes, "r") as zf:
             assert "word/document.xml" in zf.namelist()
 
+        # The demo is a meeting, although its text mentions "scikit-learn"
+        lines = [paragraph.text for paragraph in docx.Document(docx_bytes).paragraphs]
+        assert "Executive Report • Business Meeting" in lines
+
 
 @pytest.mark.asyncio
 async def test_docx_download_missing_session_returns_404():
