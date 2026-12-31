@@ -35,6 +35,7 @@ import {
   getMarkdownExportUrl,
   getTextReportUrl,
 } from '../api';
+import { AutomationStatus } from './AutomationStatus';
 
 interface ResultsViewProps {
   session: MeetingSession;
@@ -387,6 +388,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({ session, onNewAnalysis
             </div>
           </div>
         </div>
+
+        <AutomationStatus key={session.id} sessionId={session.id} />
 
         {/* Dynamic Tab Navigation (Only displays tabs with real meaning) */}
         <div className="flex flex-wrap border-b border-slate-800 mt-6 -mb-6 -mx-6 px-6 bg-slate-950/40">

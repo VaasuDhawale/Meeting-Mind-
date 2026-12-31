@@ -95,7 +95,13 @@ export interface Speaker {
   turns?: number;
 }
 
-export interface MeetingSession {
+export interface AutomationResult {
+  /** 'sent' means that n8n received the meeting, not that anybody got an email. */
+  automation_status: 'disabled' | 'pending' | 'sent' | 'failed';
+  automation_error?: string | null;
+}
+
+export interface MeetingSession extends AutomationResult {
   id: string;
   title: string;
   status: 'pending' | 'processing' | 'completed' | 'failed';

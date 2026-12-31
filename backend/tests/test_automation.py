@@ -387,6 +387,14 @@ def test_n8n_is_off_until_it_is_configured(monkeypatch):
         Settings(_env_file=None)
 
 
+async def test_the_dashboard_can_see_whether_n8n_is_on(n8n, monkeypatch):
+    health = "http://test/api/v1/health"
+    async with api_client() as client:
+        assert (await client.get(health)).json()["automation_enabled"] is True
+        monkeypatch.setattr(settings, "n8n_webhook_url", "")
+        assert (await client.get(health)).json()["automation_enabled"] is False
+
+
 @pytest.mark.parametrize("older", [
     [],  # a database from the version before n8n
     ["questions_answers", "timeline", "document_analysis", "evidence", "docx_path"],

@@ -1,5 +1,6 @@
 # =============================================================================
 # Docker Compose — n8n Automation (optional)
+# Setup guide: automation/n8n/README.md
 # =============================================================================
 # Usage:
 #   docker compose -f docker-compose.n8n.yml up -d     (start n8n and the test inbox)

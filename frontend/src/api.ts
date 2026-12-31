@@ -1,6 +1,6 @@
 import type { AxiosProgressEvent } from 'axios';
 import axios from 'axios';
-import type { MeetingSession } from './types';
+import type { AutomationResult, MeetingSession } from './types';
 
 const API_BASE = '/api/v1';
 
@@ -18,6 +18,11 @@ export async function checkBackendHealth(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function isAutomationOn(): Promise<boolean> {
+  const res = await apiClient.get('/health');
+  return res.data?.automation_enabled === true;
 }
 
 export async function getSessions(): Promise<MeetingSession[]> {
@@ -51,6 +56,12 @@ export async function runFacultyDemo(): Promise<MeetingSession> {
 
 export async function deleteSession(id: string): Promise<void> {
   await apiClient.delete(`/sessions/${id}`);
+}
+
+/** Waits for the answer of n8n. Every call can send the reviewer another email. */
+export async function sendToN8n(id: string): Promise<AutomationResult> {
+  const res = await apiClient.post<AutomationResult>(`/sessions/${id}/notify`);
+  return res.data;
 }
 
 export function getPdfDownloadUrl(id: string, inline: boolean = false): string {

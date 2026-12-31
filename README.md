@@ -2,7 +2,7 @@
 
 Turn a meeting recording and its agenda into a report you can check against the original discussion. Review the summary, inspect slides captured from the video, and check proposed action items before sharing the minutes.
 
-[Try the demo](#try-the-demo) · [Local setup](#local-setup) · [API](#api) · [Full project notes](https://github.com/VaasuDhawale/Meeting-Mind-/blob/b458c5e5eca274c0a4603cd0d780f12ae17e88cb/README.md)
+[Try the demo](#try-the-demo) · [Local setup](#local-setup) · [Email automation](automation/n8n/README.md) · [API](#api) · [Full project notes](https://github.com/VaasuDhawale/Meeting-Mind-/blob/b458c5e5eca274c0a4603cd0d780f12ae17e88cb/README.md)
 
 ![Executive summary from a sample MeetingMind report](docs/screenshots/01_model_executive_summary.png)
 
@@ -78,10 +78,16 @@ npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
 
 Open [the dashboard](http://127.0.0.1:5173). [Vite](frontend/vite.config.ts) forwards `/api` and `/static` requests to the backend on port 8000.
 
+### 3. Send the minutes by email (optional)
+
+With n8n, a reviewer gets the draft minutes by email when an analysis finishes. The participants get the PDF report only after the reviewer approves it. A web form for submitting recordings is included.
+
+This is off by default. The [n8n guide](automation/n8n/README.md) sets it up with a test inbox on your computer. The results page then shows whether n8n received the meeting.
+
 ### Configuration and privacy
 
 - **Configuration** — With the commands above, [the settings module](backend/app/config.py) reads `backend/.env`. Use the defaults for the local demo. Keep credentials out of Git.
-- **Network access** — Configured cloud providers can receive meeting content. The speech recognition fallback can also call Google if SpeechRecognition is installed. Review the selected processing path before using sensitive recordings.
+- **Network access** — Configured cloud providers can receive meeting content. The speech recognition fallback can also call Google if SpeechRecognition is installed. Review the selected processing path before using sensitive recordings. If you turn on the email automation, n8n receives the title, summary, decisions and tasks of every new analysis.
 - **File access** — [The API](backend/app/main.py) serves only the extracted video frames, under `/static/keyframes`. It has no login, so keep this development setup on loopback and use sample material for demonstrations.
 
 ## API
@@ -96,6 +102,7 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/sessions/demo"
 | --- | --- |
 | `POST /analyze` | Send multipart form data with required `file` and optional `document`, `title` and `provider`. |
 | `GET /{session_id}` | Retrieve a session by its ID. |
+| `POST /{session_id}/notify` | Send a meeting to n8n again. The reviewer can get a second email. |
 | `GET /{session_id}/pdf` or `/docx` | Download the formatted report. |
 | `GET /{session_id}/json`, `/markdown` or `/txt` | Export the report for further processing. |
 | `GET /{session_id}/transcript-pdf` or `/transcript-txt` | Download the transcript separately. |

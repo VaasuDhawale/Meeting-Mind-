@@ -27,6 +27,7 @@ class HealthResponse(BaseModel):
     timestamp: str
     database: str
     version: str = "0.1.0"
+    automation_enabled: bool  # The dashboard hides the n8n status if this is false
 
 
 @router.get(
@@ -50,6 +51,7 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> HealthResponse:
         environment=settings.app_env,
         timestamp=datetime.now(timezone.utc).isoformat(),
         database=db_status,
+        automation_enabled=bool(settings.n8n_webhook_url),
     )
 
 
