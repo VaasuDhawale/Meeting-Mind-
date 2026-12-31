@@ -120,6 +120,8 @@ Pop-Location
 npm.cmd --prefix frontend run build
 ```
 
+The tests use a temporary database and folder, so your own meetings stay unchanged.
+
 For an end-to-end check, run the demo, open the exported PDF and DOCX, and compare one decision with the displayed report. Repeat with a short recording whose contents you know to check transcription separately.
 
 ## Project background
