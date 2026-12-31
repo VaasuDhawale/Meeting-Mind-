@@ -135,6 +135,128 @@ def clean_title_from_context(session_title: str | None, filename: str | None, fi
     return "Meeting Intelligence Report"
 
 
+_FLAGS = re.IGNORECASE | re.VERBOSE
+
+# Clues that tell a meeting from a lesson, chosen and checked with real transcripts. They are whole
+# words: "organize" is no "organ", and "of course" is no course.
+_EDUCATIONAL_WORD = re.compile(
+    r"""\b(?:
+        organ | organismo | kidney | liver | bladder | brain | heart | biology | physiology | anatomy
+      | educational | animated\ short | animation | lecture | tutorial | lesson(?!s?\ learned)
+      | chapter | science | physics | chemistry | documentary | explainer | willpower
+      | self-control | psychology | study | researcher | experiment
+      | (?<!\bof\ )course(?!\ of\b) | syllabus | student | medical | health
+      | exam | homework | exercise | quiz | click\ on | press\ enter
+    )s?\b""",
+    _FLAGS,
+)
+_LESSON = r"(?:lecture|tutorial|lesson|episode|video(?!\ (?:call|conference|meeting)))"
+_LESSON_PHRASE = re.compile(
+    rf"""\b(?:
+        (?:this|today['’]s|my|last|next)\ (?:is\ an?\ )?(?:\w+\ )?{_LESSON}
+      | (?:in|to)\ (?:this|my)\ (?:\w+\ )?course | (?:today['’]s|last|next)\ class
+      | welcome\ (?:back\ )?to\ (?:\w+\ ){{0,4}}(?:{_LESSON}|course|class|channel)
+      | my\ channel | (?:like\ and|forget\ to|please)\ subscribe | repeat\ after\ me
+      | show\ you\ how\ to
+      | (?:you|we)(?:['’]ll|\ will|(?:['’]re|\ are)\ going\ to)\ learn(?!\ from)
+    )\b""",
+    _FLAGS,
+)
+_MEETING_PHRASE = re.compile(
+    r"""\b(?:
+        (?:this|our|the|today['’]s|next|last|first|previous)\ (?:\w+\ )?(?:meeting|stand-?up)
+      | agenda | action\ items?
+    )\b""",
+    _FLAGS,
+)
+_GROUP_DECISION = re.compile(
+    r"\bwe(?:['’]ve| have)?(?: (?!not\b|never\b)\w+){0,2}? (?:decided|agreed|resolved)\b",
+    re.IGNORECASE,
+)
+# A task without a date can also be about a tool: "Python will print the result", "GitHub will send
+# you an email". So it only counts as a clue if it starts with what people do at work.
+_OFFICE_TASK = re.compile(
+    r"""(?:(?:also|then|just|please|probably|first)\ )*(?:
+        fix | repair | prepare | review | finish | finali[sz]e | complete | draft | write | rewrite
+      | update | contact | call | phone | e?mail | inform | remind | invite | schedule
+      | organi[sz]e | arrange | plan | book | order | investigate | research | design | implement
+      | develop | deploy | document | present | share | submit | deliver | collect | coordinate
+      | check | test | send | upload | restart | clarify | discuss | explain | (?:talk|speak)\ to
+      | (?:talk|speak)\ with | look\ (?:into|at|after) | follow\ up | work\ on | take\ care
+      | set\ up | make\ sure
+    )\b(?!.*\byour?\b)""",
+    _FLAGS,
+)
+_TUTORIAL_TITLE = re.compile(
+    r"\b(?:how to|what is|explained|tutorials?|for beginners|intro(?:duction)? to"
+    r"|(?:crash|full) course|masterclass)\b",
+    re.IGNORECASE,
+)
+_LESSON_TITLE = re.compile(
+    r"\b(?:lectures?|lessons?|educational|documentary|explainer|animated short|syllabus|basics"
+    r"|class \d+)\b|^learn\b",
+    re.IGNORECASE,
+)
+# Not the names that apps give to any recording: "Zoom Meeting", "Meeting Recording"
+_MEETING_TITLE = re.compile(
+    r"""^minutes\b | \b(?:
+        (?<!zoom\ )meetings?(?!\ (?:intelligence|recording)) | all[- ]hands | town\ hall
+      | retrospective | sprint\ \d+ | (?:sync|stand-?up|kick-?off|retro)(?!\ [a-z])
+      | (?:daily|weekly|monthly|quarterly|team|project|client|customer|sprint|status|sales|board)
+        \ (?:call|scrum|sync|stand[- ]?up|review|update|discussion|planning|check-?in|kick-?off)
+    )\b""",
+    _FLAGS,
+)
+
+
+def _split_sentences(text: str) -> list[str]:
+    """Split text into sentences and leave out repeated ones."""
+    # "Dr. Mehta" is not the end of a sentence. "p.m." and "etc." only end one before a capital
+    # letter that does not start a weekday: "by 5 p.m. on Friday", "by 5 p.m. Friday".
+    parts = re.split(
+        r"(?<=[.!?])(?<!\b[DM]r\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bProf\.)"
+        r"(?<![ap]\.m\.)(?<!\betc\.)\s+"
+        r"|(?:(?<=[ap]\.m\.)|(?<=\betc\.))\s+(?=[A-Z])(?!(?:[MWFS]|T[hu])\w+day\b)",
+        text,
+    )
+    sentences: dict[str, str] = {}
+    for part in parts:
+        sentence = part.strip()
+        if len(sentence) > 8:
+            sentences.setdefault(sentence.lower(), sentence)
+    return list(sentences.values())
+
+
+def _find_tasks(
+    sentences: list[str], people: list[str]
+) -> list[tuple[str, str, str, str | None]]:
+    """Return (evidence, owner, task, deadline) for every task in these sentences."""
+    tasks = []
+    for sentence in sentences:
+        # Check for "Action item: ...", or "<Person> will/to/must/should <task> by <deadline>"
+        # Also handle compound sentences with "Action item: X will ... Y will ..."
+        # A new line only ends a task before a bullet, number or blank line: PDF text wraps.
+        chunks = re.split(
+            r"(?<=;)\s+|\n\s*(?:\n|[-*•]|\d+[.)])\s*|Action item:\s*",
+            sentence,
+            flags=re.IGNORECASE,
+        )
+        for chunk in chunks:
+            chunk = chunk.strip().rstrip(".")
+            if len(chunk) < 10:
+                continue
+            for owner, task, deadline in find_assignments(chunk, people):
+                # Skip fragments, but keep short tasks with a date: "call Sam tomorrow"
+                if len(task) > 8 or (deadline and " " in task):
+                    tasks.append((chunk, owner, task, deadline))
+    return tasks
+
+
+def _count_different(pattern: re.Pattern[str], text: str) -> int:
+    """Count the different words or phrases found: "course" and "Courses" are the same."""
+    return len({match[0].lower().removesuffix("s") for match in pattern.finditer(text)})
+
+
 def detect_session_type(
     title: str,
     combined_text: str,
@@ -143,28 +265,53 @@ def detect_session_type(
 ) -> str:
     """
     Classify session into 'educational_video', 'business_meeting', or 'informational_video'.
-    Ensures educational videos, lectures, and scientific content are never treated as corporate meetings.
+    Only a business meeting gets action items and decisions, so lectures, tutorials and scientific
+    content must never be treated as one.
     """
-    combined_lower = f"{title} {combined_text}".lower()
-
-    # Check for explicit business meeting documentation
+    # 1. Check for explicit business meeting documentation
     doc_text = (document_structure.get("full_text") if document_structure else "") or ""
     doc_lower = doc_text.lower()
-    has_meeting_doc = any(k in doc_lower for k in ["agenda:", "attendees:", "action items:", "sprint sync", "quarterly review", "deliverables:"])
-
-    # Educational / Presentation / Scientific keywords
-    edu_keywords = [
-        "organ", "organismo", "kidney", "liver", "bladder", "brain", "heart", "biology", "physiology",
-        "anatomy", "educational", "animated short", "animation", "lecture", "tutorial",
-        "lesson", "chapter", "science", "physics", "chemistry", "documentary", "explainer",
-        "willpower", "self-control", "psychology", "study", "researchers", "experiment",
-        "course", "syllabus", "student", "medical", "health",
-    ]
-    is_educational = any(k in combined_lower for k in edu_keywords)
-
-    if has_meeting_doc:
+    if any(k in doc_lower for k in [
+        "agenda:", "attendees:", "action items:", "sprint sync", "quarterly review", "deliverables:",
+    ]):
         return "business_meeting"
-    if is_educational:
+
+    # 2. A clear title decides. "Lecture planning meeting" names both, so the text has to decide.
+    lesson_title = _LESSON_TITLE.search(title)
+    meeting_title = _MEETING_TITLE.search(title)
+    if _TUTORIAL_TITLE.search(title) or (lesson_title and not meeting_title):
+        return "educational_video"
+    if meeting_title and not lesson_title:
+        return "business_meeting"
+
+    # 3. Compare the clues. A meeting needs more points than a lesson.
+    text = " ".join(f"{title}. {combined_text}".split())
+    sentences = _split_sentences(combined_text)
+    with_date, without_date = set(), set()
+    for _, owner, task, deadline in _find_tasks(sentences, []):
+        if _EDUCATIONAL_WORD.search(owner):
+            continue  # "Students will" names no person
+        if deadline:
+            with_date.add(owner)
+        elif _OFFICE_TASK.match(task):
+            without_date.add(owner)
+    decisions = len(_GROUP_DECISION.findall(text))
+    meeting = (
+        2 * len(with_date)
+        + len(without_date - with_date)
+        + decisions
+        + 2 * _count_different(_MEETING_PHRASE, text)
+    )
+    if meeting == decisions == 1 and len(sentences) > 4:
+        meeting = 0  # Teachers say "we decided" as well, so one is not enough in a longer text
+
+    # Two hours of any meeting contain a few of these words by chance, so they give 2 points at most
+    educational_words = _count_different(_EDUCATIONAL_WORD, text)
+    lesson = min(educational_words, 2) + 2 * _count_different(_LESSON_PHRASE, text)
+
+    if meeting > lesson:
+        return "business_meeting"
+    if educational_words:
         return "educational_video"
 
     # Default based on speakers or participants
@@ -290,26 +437,7 @@ def run_local_ml_pipeline(
             "text": s.get("text", "").strip(),
         })
 
-    # Build sentences list. "Dr. Mehta" is not the end of a sentence. "p.m." and "etc." only end
-    # one before a capital letter that does not start a weekday: "by 5 p.m. on Friday", "by 5 p.m.
-    # Friday".
-    raw_sentences = [
-        s.strip()
-        for s in re.split(
-            r"(?<=[.!?])(?<!\b[DM]r\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bProf\.)"
-            r"(?<![ap]\.m\.)(?<!\betc\.)\s+"
-            r"|(?:(?<=[ap]\.m\.)|(?<=\betc\.))\s+(?=[A-Z])(?!(?:[MWFS]|T[hu])\w+day\b)",
-            cleaned_text,
-        )
-        if len(s.strip()) > 8
-    ]
-    seen_sents = set()
-    sentences = []
-    for s in raw_sentences:
-        norm = s.lower()
-        if norm not in seen_sents:
-            seen_sents.add(norm)
-            sentences.append(s)
+    sentences = _split_sentences(cleaned_text)
 
     # Classify session type
     session_type = detect_session_type(title, cleaned_text, video_metadata, document_structure)
@@ -529,40 +657,26 @@ def run_local_ml_pipeline(
             seen_tasks = set()
             people = known_people(speakers, combined_text)
 
-            for sent in sentences:
-                # Check for "Action item: ...", or "<Person> will/to/must/should <task> by <deadline>"
-                # Also handle compound sentences with "Action item: X will ... Y will ..."
-                # A new line only ends a task before a bullet, number or blank line: PDF text wraps.
-                action_chunks = re.split(
-                    r"(?<=;)\s+|\n\s*(?:\n|[-*•]|\d+[.)])\s*|Action item:\s*",
-                    sent,
-                    flags=re.IGNORECASE,
-                )
-                for chunk in action_chunks:
-                    chunk = chunk.strip().rstrip(".")
-                    if not chunk or len(chunk) < 10:
-                        continue
-                    for owner, task_desc, deadline in find_assignments(chunk, people):
-                        due_desc = deadline or "None identified"
-                        # Skip fragments, but keep short tasks with a date: "call Sam tomorrow"
-                        is_task = len(task_desc) > 8 or (deadline and " " in task_desc)
-                        # Two people can be given the same task, so remember the owner as well
-                        if is_task and (owner, task_desc.lower()) not in seen_tasks:
-                            seen_tasks.add((owner, task_desc.lower()))
-                            ts = get_timestamp_for_text(chunk)
-                            priority = "High" if "tomorrow" in due_desc.lower() or "friday" in due_desc.lower() or "urgent" in chunk.lower() else "Medium"
-                            task = shorten(_capitalize_first(task_desc), 200, placeholder=" …")
-                            action_items.append({
-                                "task": task,
-                                "owner": owner,
-                                "assignee": owner,
-                                "priority": priority,
-                                "deadline": due_desc,
-                                "due_date": due_desc,
-                                "status": "pending",
-                                "evidence": chunk,
-                                "timestamp": ts,
-                            })
+            for chunk, owner, task_desc, deadline in _find_tasks(sentences, people):
+                # Two people can be given the same task, so remember the owner as well
+                if (owner, task_desc.lower()) in seen_tasks:
+                    continue
+                seen_tasks.add((owner, task_desc.lower()))
+                due_desc = deadline or "None identified"
+                ts = get_timestamp_for_text(chunk)
+                priority = "High" if "tomorrow" in due_desc.lower() or "friday" in due_desc.lower() or "urgent" in chunk.lower() else "Medium"
+                task = shorten(_capitalize_first(task_desc), 200, placeholder=" …")
+                action_items.append({
+                    "task": task,
+                    "owner": owner,
+                    "assignee": owner,
+                    "priority": priority,
+                    "deadline": due_desc,
+                    "due_date": due_desc,
+                    "status": "pending",
+                    "evidence": chunk,
+                    "timestamp": ts,
+                })
 
         # Decisions: Extract ONLY with explicit evidence
         decisions = []
@@ -997,7 +1111,6 @@ async def analyze_meeting_intelligence(
 
     openai_key = select_api_key("openai", preferred_provider, custom_api_key, settings.openai_api_key)
     google_key = select_api_key("gemini", preferred_provider, custom_api_key, settings.google_ai_api_key)
-    detected_st = detect_session_type(session_title or "", combined_text, video_metadata, document_structure)
 
     def run_local() -> dict[str, Any]:
         return run_local_ml_pipeline(
@@ -1013,8 +1126,8 @@ async def analyze_meeting_intelligence(
         try:
             logger.info("Executing OpenAI Intelligence pipeline")
             llm_res = await run_openai_pipeline(cloud_text, video_metadata, openai_key)
-            llm_res = sanitize_llm_intelligence_result(llm_res, detected_st)
             local_aux = await asyncio.to_thread(run_local)
+            llm_res = sanitize_llm_intelligence_result(llm_res, local_aux["session_type"])
             llm_res["augmented_keyframes"] = local_aux.get("augmented_keyframes", [])
             llm_res["transcript_lines"] = local_aux.get("transcript_lines", [])
             return llm_res
@@ -1026,8 +1139,8 @@ async def analyze_meeting_intelligence(
         try:
             logger.info("Executing Gemini Intelligence pipeline")
             llm_res = await run_gemini_pipeline(cloud_text, video_metadata, google_key)
-            llm_res = sanitize_llm_intelligence_result(llm_res, detected_st)
             local_aux = await asyncio.to_thread(run_local)
+            llm_res = sanitize_llm_intelligence_result(llm_res, local_aux["session_type"])
             llm_res["augmented_keyframes"] = local_aux.get("augmented_keyframes", [])
             llm_res["transcript_lines"] = local_aux.get("transcript_lines", [])
             return llm_res
